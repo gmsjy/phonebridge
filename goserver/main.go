@@ -1,0 +1,158 @@
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	qrcode "github.com/skip2/go-qrcode"
+)
+
+func main() {
+	port := flag.Int("port", 8443, "监听端口")
+	host := flag.String("host", "0.0.0.0", "监听地址")
+	speaker := flag.String("speaker", "", "指定抓取的输出设备名称或关键字")
+	virtual := flag.String("virtual", "", "指定虚拟声卡播放端名称")
+	noVirtual := flag.Bool("no-virtual", false, "禁用虚拟声卡自动检测")
+	noRecord := flag.Bool("no-record", false, "不把手机麦克风录成文件")
+	noDenoise := flag.Bool("no-denoise", false, "关闭电脑端人声降噪")
+	denoiseStrength := flag.Float64("denoise-strength", 0.75, "降噪强度 0..1")
+	listDevices := flag.Bool("list-devices", false, "列出可用音频设备")
+	tokenFlag := flag.String("token", "", "固定配对令牌")
+	dataDirFlag := flag.String("data-dir", "", "数据目录（certs/recordings）")
+	flag.Parse()
+
+	log.SetFlags(log.Ltime)
+	if *listDevices {
+		listAudioDevices()
+		return
+	}
+	if *port < 1 || *port > 65535 {
+		log.Fatalf("无效端口：%d", *port)
+	}
+
+	dataDir := resolveDataDir(*dataDirFlag)
+	certsDir := filepath.Join(dataDir, "certs")
+	recordDir := filepath.Join(dataDir, "recordings")
+	ip := primaryLANIP()
+	certPath, keyPath, err := ensureCert(certsDir, ip)
+	if err != nil {
+		log.Fatalf("准备 HTTPS 证书失败：%v", err)
+	}
+	token, err := loadOrCreateToken(filepath.Join(certsDir, "token"), *tokenFlag)
+	if err != nil {
+		log.Printf("无法保存令牌：%v（本次仍可使用）", err)
+	}
+
+	virtualName := ""
+	if !*noVirtual {
+		if strings.TrimSpace(*virtual) != "" {
+			virtualName = strings.TrimSpace(*virtual)
+		} else {
+			virtualName = findVirtualSpeakerName()
+		}
+	}
+	var denoiser *Denoiser
+	if !*noDenoise {
+		denoiser = NewDenoiser(*denoiseStrength)
+	}
+	bridge := NewBridge(token, recordDir, !*noRecord, *speaker, virtualName, denoiser)
+	mux := newMux(bridge, *port)
+
+	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if err != nil {
+		log.Fatalf("加载 HTTPS 证书失败：%v", err)
+	}
+	tlsConfig := &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		NextProtos:   []string{"http/1.1"},
+		Certificates: []tls.Certificate{cert},
+	}
+	server := &http.Server{
+		Addr:              net.JoinHostPort(*host, strconv.Itoa(*port)),
+		Handler:           mux,
+		TLSConfig:         tlsConfig,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	urlHost := net.JoinHostPort(ip, strconv.Itoa(*port))
+	shareURL := fmt.Sprintf("https://%s/?token=%s", urlHost, url.QueryEscape(token))
+	virtualLabel := virtualName
+	if virtualLabel == "" {
+		virtualLabel = "未检测到 → 手机麦克风只录音"
+	}
+	denoiseLabel := "已关闭"
+	if denoiser != nil {
+		denoiseLabel = fmt.Sprintf("开启（强度 %.2f）", denoiser.Strength())
+	}
+
+	fmt.Println(strings.Repeat("=", 62))
+	fmt.Println("  手机当电脑的扬声器和麦克风 · Go 版")
+	fmt.Println(strings.Repeat("=", 62))
+	fmt.Printf("  电脑浏览器打开二维码页并用手机扫码：\n    https://localhost:%d/setup\n\n", *port)
+	fmt.Printf("  或直接把下面地址发给手机：\n    %s\n\n", shareURL)
+	fmt.Printf("  本机测试：https://localhost:%d/?token=%s\n", *port, token)
+	fmt.Printf("  令牌：%s\n", token)
+	fmt.Printf("  数据目录：%s\n", dataDir)
+	fmt.Printf("  虚拟声卡：%s\n", virtualLabel)
+	recordLabel := recordDir
+	if *noRecord {
+		recordLabel = "已关闭"
+	}
+	fmt.Printf("  录音目录：%s\n", recordLabel)
+	fmt.Printf("  人声降噪：%s\n", denoiseLabel)
+	fmt.Println("  首次访问提示证书不受信任，点『高级 → 继续前往』。")
+	fmt.Println("  按 Ctrl+C 停止。")
+	fmt.Println(strings.Repeat("=", 62))
+	if qr, err := qrcode.New(shareURL, qrcode.Low); err == nil {
+		fmt.Print(qr.ToString(false))
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- server.ListenAndServeTLS(certPath, keyPath)
+	}()
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt)
+	select {
+	case err := <-errCh:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("HTTPS 服务异常退出：%v", err)
+		}
+	case <-sigCh:
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = server.Shutdown(ctx)
+		bridge.stopAudio()
+	}
+}
+
+func resolveDataDir(explicit string) string {
+	if explicit != "" {
+		return explicit
+	}
+	if exe, err := os.Executable(); err == nil {
+		dir := filepath.Dir(exe)
+		if !strings.HasPrefix(strings.ToLower(dir), strings.ToLower(os.TempDir())) {
+			return dir
+		}
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "."
+	}
+	return cwd
+}

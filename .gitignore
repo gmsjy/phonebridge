@@ -1,0 +1,27 @@
+.venv/
+__pycache__/
+*.pyc
+
+# Local generated data
+certs/
+recordings/
+server.log
+server.err
+
+# Local build tools and caches
+.tools/
+.gopath/
+.gocache/
+dist/
+
+# Local design review artifacts
+design-review/
+design-qa.md
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+coverage.out
+*.test
