@@ -111,8 +111,9 @@ class SpeakerProcessor extends AudioWorkletProcessor {
     } else {
       this.consecutiveUnderruns = 0;
       this.stableBlocks++;
-      if (this.stableBlocks >= 200 && this.target > this.baseTarget) {
-        this.target--;
+      if (this.stableBlocks >= 375 && this.target > this.baseTarget) {
+        const step = Math.max(1, Math.round(this.sampleRate / 500));
+        this.target = Math.max(this.baseTarget, this.target - step);
         this.stableBlocks = 0;
       }
     }

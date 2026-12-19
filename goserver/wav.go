@@ -5,14 +5,18 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 )
+
+const wavHeaderRefreshInterval = time.Second
 
 // WAVWriter appends mono 48 kHz 16-bit PCM and fills in the RIFF sizes on close.
 type WAVWriter struct {
-	file      *os.File
-	path      string
-	dataBytes uint32
-	closed    bool
+	file            *os.File
+	path            string
+	dataBytes       uint32
+	headerWrittenAt time.Time
+	closed          bool
 }
 
 // NewWAVWriter creates an empty mono 48 kHz / 16-bit WAV file.
@@ -32,6 +36,7 @@ func NewWAVWriter(path string) (*WAVWriter, error) {
 		os.Remove(path)
 		return nil, err
 	}
+	w.headerWrittenAt = time.Now()
 	return w, nil
 }
 
@@ -50,8 +55,11 @@ func (w *WAVWriter) Write(pcm []byte) error {
 	}
 	n, err := w.file.Write(pcm)
 	w.dataBytes += uint32(n)
-	if err == nil {
+	if err == nil && time.Since(w.headerWrittenAt) >= wavHeaderRefreshInterval {
 		err = w.writeHeader()
+		if err == nil {
+			w.headerWrittenAt = time.Now()
+		}
 	}
 	return err
 }

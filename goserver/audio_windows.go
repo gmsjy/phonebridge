@@ -218,6 +218,19 @@ func resolveRenderDevice(name string) (id, label string, err error) {
 	return "", "默认输出", nil
 }
 
+const (
+	virtualPlaybackRetryInitial = 500 * time.Millisecond
+	virtualPlaybackRetryMax     = 5 * time.Second
+	micInputQueueFrames         = 16
+)
+
+type playbackStream interface {
+	Write([]byte) (int, error)
+	Close() error
+}
+
+type playbackOpener func(string) (playbackStream, int, string, error)
+
 // MicSink records the phone microphone and optionally feeds a virtual cable's
 // playback endpoint. Noise reduction is applied before both destinations.
 type MicSink struct {
@@ -225,16 +238,21 @@ type MicSink struct {
 	recordEnabled bool
 	virtualName   string
 	denoiser      *Denoiser
+	openPlayback  playbackOpener
+	retryDelay    time.Duration
+	maxRetryDelay time.Duration
 
 	stats AudioStats
 
-	playCh   chan []byte
-	stopCh   chan struct{}
-	doneCh   chan struct{}
-	stopOnce sync.Once
+	feedCh     chan []byte
+	playCh     chan []byte
+	stopCh     chan struct{}
+	doneCh     chan struct{}
+	feedDoneCh chan struct{}
+	stopOnce   sync.Once
 
 	streamMu sync.Mutex
-	player   *wasapi.Stream
+	player   playbackStream
 
 	mu                  sync.Mutex
 	wav                 *WAVWriter
@@ -254,13 +272,19 @@ func NewMicSink(recordDir string, record bool, virtualName string, denoiser *Den
 		recordEnabled: recordDir != "",
 		virtualName:   virtualName,
 		denoiser:      denoiser,
+		openPlayback:  openVirtualPlayback,
+		retryDelay:    virtualPlaybackRetryInitial,
+		maxRetryDelay: virtualPlaybackRetryMax,
 		stopCh:        make(chan struct{}),
 		doneCh:        make(chan struct{}),
+		feedDoneCh:    make(chan struct{}),
 	}
 }
 
-// Start launches the virtual playback worker when configured.
+// Start launches the microphone processing worker and optional virtual playback worker.
 func (s *MicSink) Start() {
+	s.feedCh = make(chan []byte, micInputQueueFrames)
+	go s.feedLoop()
 	if s.virtualName == "" {
 		close(s.doneCh)
 		return
@@ -283,6 +307,10 @@ func (s *MicSink) Stop() {
 	case <-s.doneCh:
 	case <-time.After(3 * time.Second):
 	}
+	select {
+	case <-s.feedDoneCh:
+	case <-time.After(3 * time.Second):
+	}
 	s.mu.Lock()
 	if s.wav != nil {
 		_ = s.wav.Close()
@@ -291,16 +319,50 @@ func (s *MicSink) Stop() {
 	s.mu.Unlock()
 }
 
-// Feed accepts one mono 20 ms frame from the phone.
+// Feed accepts one mono 20 ms frame from the phone without blocking the
+// WebSocket reader. Overload drops the oldest queued frame.
 func (s *MicSink) Feed(pcm []byte) {
 	if len(pcm) != micFrameBytes {
 		s.stats.Dropped.Add(1)
 		return
 	}
+	s.stats.FramesReceived.Add(1)
+	frame := append([]byte(nil), pcm...)
+	select {
+	case s.feedCh <- frame:
+	default:
+		select {
+		case <-s.feedCh:
+			s.stats.Dropped.Add(1)
+		default:
+		}
+		select {
+		case s.feedCh <- frame:
+		default:
+			s.stats.Dropped.Add(1)
+		}
+	}
+}
+
+func (s *MicSink) feedLoop() {
+	defer close(s.feedDoneCh)
+	for {
+		if s.isStopping() {
+			return
+		}
+		select {
+		case <-s.stopCh:
+			return
+		case pcm := <-s.feedCh:
+			s.consumeFrame(pcm)
+		}
+	}
+}
+
+func (s *MicSink) consumeFrame(pcm []byte) {
 	if s.denoiser != nil {
 		pcm = s.denoiser.Process(pcm)
 	}
-	s.stats.FramesReceived.Add(1)
 
 	wrote := false
 	if s.recordEnabled {
@@ -310,7 +372,7 @@ func (s *MicSink) Feed(pcm []byte) {
 			wrote = true
 		}
 	}
-	if s.playCh != nil && !s.playFailed() {
+	if s.playCh != nil {
 		queued := append([]byte(nil), pcm...)
 		select {
 		case s.playCh <- queued:
@@ -391,15 +453,13 @@ func (s *MicSink) setWAVError(err error) {
 func (s *MicSink) setPlayError(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.playError == "" {
-		s.playError = "虚拟声卡不可用：" + err.Error()
-	}
+	s.playError = "虚拟声卡不可用：" + err.Error()
 }
 
-func (s *MicSink) playFailed() bool {
+func (s *MicSink) clearPlayError() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.playError != ""
+	s.playError = ""
 }
 
 func (s *MicSink) writeWAV(pcm []byte) error {
@@ -435,72 +495,122 @@ func fileExists(path string) bool {
 
 func (s *MicSink) playLoop() {
 	defer close(s.doneCh)
-	id, name, err := resolveVirtualDevice(s.virtualName)
-	if err != nil {
-		s.setPlayError(err)
-		log.Printf("%v（改为只录音）", err)
-		return
-	}
-	s.mu.Lock()
-	s.resolvedVirtualName = name
-	s.mu.Unlock()
-
-	cfg := wasapi.Config{Rate: sampleRate, Channels: micChannels, Format: wasapi.S16, Buffer: 50 * time.Millisecond}
-	player, err := wasapi.OpenPlayback(id, cfg)
-	channels := micChannels
-	if err != nil {
-		mix, mixErr := wasapi.MixFormat(id, wasapi.Render)
-		if mixErr != nil {
-			s.setPlayError(fmt.Errorf("打开 %s 失败：%w", name, err))
-			log.Printf("虚拟声卡不可用：%v", err)
+	retryDelay := s.playbackRetryDelay()
+	for {
+		if s.isStopping() {
 			return
 		}
-		channels = mix.Channels
-		if channels < 1 {
-			channels = 1
+		player, channels, name, err := s.openPlayback(s.virtualName)
+		if err != nil {
+			s.setPlayError(err)
+			log.Printf("%v（将自动重试）", err)
+			if !s.sleep(retryDelay) {
+				return
+			}
+			retryDelay = nextRetryDelay(retryDelay, s.maxRetryDelay)
+			continue
 		}
-		cfg.Channels = channels
-		player, err = wasapi.OpenPlayback(id, cfg)
-	}
-	if err != nil {
-		s.setPlayError(fmt.Errorf("打开 %s 失败：%w", name, err))
-		log.Printf("虚拟声卡不可用：%v", err)
-		return
-	}
 
-	s.streamMu.Lock()
-	if s.isStopping() {
+		s.streamMu.Lock()
+		if s.isStopping() {
+			s.streamMu.Unlock()
+			_ = player.Close()
+			return
+		}
+		s.player = player
 		s.streamMu.Unlock()
+
+		retryDelay = s.playbackRetryDelay()
+		s.clearPlayError()
+		s.setResolvedVirtualName(name)
+		if dropped := drainPlaybackQueue(s.playCh); dropped > 0 {
+			s.stats.Dropped.Add(int64(dropped))
+		}
+		log.Printf("手机麦克风已接入虚拟声卡播放端：%s", name)
+
+		writeErr := s.writePlayback(player, channels)
 		_ = player.Close()
-		return
-	}
-	s.player = player
-	s.streamMu.Unlock()
-	defer func() {
 		s.streamMu.Lock()
 		if s.player == player {
 			s.player = nil
 		}
 		s.streamMu.Unlock()
-		_ = player.Close()
-	}()
-	log.Printf("手机麦克风已接入虚拟声卡播放端：%s", name)
+		if s.isStopping() {
+			return
+		}
+		if writeErr != nil {
+			s.setPlayError(writeErr)
+			log.Printf("%v（将自动重试）", writeErr)
+		}
+		if !s.sleep(retryDelay) {
+			return
+		}
+		retryDelay = nextRetryDelay(retryDelay, s.maxRetryDelay)
+	}
+}
 
+func (s *MicSink) writePlayback(player playbackStream, channels int) error {
 	for {
 		select {
 		case <-s.stopCh:
-			return
+			return nil
 		case pcm := <-s.playCh:
 			if channels > 1 {
 				pcm = spreadMono(pcm, channels)
 			}
 			if _, err := player.Write(pcm); err != nil {
-				if !s.isStopping() {
-					s.setPlayError(fmt.Errorf("写入 %s 失败：%w", name, err))
-					log.Printf("写虚拟声卡失败：%v", err)
-				}
-				return
+				return fmt.Errorf("写入虚拟声卡失败：%w", err)
 			}
+		}
+	}
+}
+
+func (s *MicSink) setResolvedVirtualName(name string) {
+	s.mu.Lock()
+	s.resolvedVirtualName = name
+	s.mu.Unlock()
+}
+
+func (s *MicSink) playbackRetryDelay() time.Duration {
+	if s.retryDelay <= 0 {
+		return virtualPlaybackRetryInitial
+	}
+	return s.retryDelay
+}
+
+func nextRetryDelay(current, max time.Duration) time.Duration {
+	if max <= 0 {
+		max = virtualPlaybackRetryMax
+	}
+	if current <= 0 {
+		current = virtualPlaybackRetryInitial
+	}
+	next := current * 2
+	if next > max {
+		return max
+	}
+	return next
+}
+
+func (s *MicSink) sleep(d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-s.stopCh:
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func drainPlaybackQueue(ch chan []byte) int {
+	dropped := 0
+	for {
+		select {
+		case <-ch:
+			dropped++
+		default:
+			return dropped
 		}
 	}
 }
@@ -512,6 +622,38 @@ func (s *MicSink) isStopping() bool {
 	default:
 		return false
 	}
+}
+
+func openVirtualPlayback(name string) (playbackStream, int, string, error) {
+	id, resolvedName, err := resolveVirtualDevice(name)
+	if err != nil {
+		return nil, 0, "", err
+	}
+
+	cfg := wasapi.Config{
+		Rate:     sampleRate,
+		Channels: micChannels,
+		Format:   wasapi.S16,
+		Buffer:   50 * time.Millisecond,
+	}
+	player, err := wasapi.OpenPlayback(id, cfg)
+	channels := micChannels
+	if err != nil {
+		mix, mixErr := wasapi.MixFormat(id, wasapi.Render)
+		if mixErr != nil {
+			return nil, 0, "", fmt.Errorf("打开 %s 失败：%w", resolvedName, err)
+		}
+		channels = mix.Channels
+		if channels < 1 {
+			channels = 1
+		}
+		cfg.Channels = channels
+		player, err = wasapi.OpenPlayback(id, cfg)
+	}
+	if err != nil {
+		return nil, 0, "", fmt.Errorf("打开 %s 失败：%w", resolvedName, err)
+	}
+	return player, channels, resolvedName, nil
 }
 
 func spreadMono(pcm []byte, channels int) []byte {

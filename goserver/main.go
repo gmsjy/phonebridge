@@ -29,6 +29,7 @@ func main() {
 	noRecord := flag.Bool("no-record", false, "不把手机麦克风录成文件")
 	noDenoise := flag.Bool("no-denoise", false, "关闭电脑端人声降噪")
 	denoiseStrength := flag.Float64("denoise-strength", 0.75, "降噪强度 0..1")
+	codecMode := flag.String("codec", codecModeAuto, "音频编码：auto（支持时用 Opus）或 pcm")
 	listDevices := flag.Bool("list-devices", false, "列出可用音频设备")
 	tokenFlag := flag.String("token", "", "固定配对令牌")
 	dataDirFlag := flag.String("data-dir", "", "数据目录（certs/recordings）")
@@ -42,6 +43,11 @@ func main() {
 	if *port < 1 || *port > 65535 {
 		log.Fatalf("无效端口：%d", *port)
 	}
+	codecModeValue := strings.ToLower(strings.TrimSpace(*codecMode))
+	if codecModeValue != codecModeAuto && codecModeValue != codecModePCM {
+		log.Fatalf("不支持的音频编码：%s", *codecMode)
+	}
+	*codecMode = normalizeCodecMode(codecModeValue)
 
 	dataDir := resolveDataDir(*dataDirFlag)
 	certsDir := filepath.Join(dataDir, "certs")
@@ -68,7 +74,7 @@ func main() {
 	if !*noDenoise {
 		denoiser = NewDenoiser(*denoiseStrength)
 	}
-	bridge := NewBridge(token, recordDir, !*noRecord, *speaker, virtualName, denoiser)
+	bridge := NewBridgeWithCodec(token, recordDir, !*noRecord, *speaker, virtualName, denoiser, *codecMode)
 	mux := newMux(bridge, *port)
 
 	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
@@ -85,6 +91,9 @@ func main() {
 		Handler:           mux,
 		TLSConfig:         tlsConfig,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	urlHost := net.JoinHostPort(ip, strconv.Itoa(*port))
@@ -113,6 +122,11 @@ func main() {
 	}
 	fmt.Printf("  录音目录：%s\n", recordLabel)
 	fmt.Printf("  人声降噪：%s\n", denoiseLabel)
+	codecLabel := "PCM（自动协商已关闭）"
+	if *codecMode == codecModeAuto {
+		codecLabel = "PCM / Opus（手机支持时自动协商）"
+	}
+	fmt.Printf("  音频编码：%s\n", codecLabel)
 	fmt.Println("  首次访问提示证书不受信任，点『高级 → 继续前往』。")
 	fmt.Println("  按 Ctrl+C 停止。")
 	fmt.Println(strings.Repeat("=", 62))
@@ -130,13 +144,15 @@ func main() {
 	select {
 	case err := <-errCh:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("HTTPS 服务异常退出：%v", err)
+			log.Printf("HTTPS 服务异常退出：%v", err)
+			bridge.Shutdown()
+			os.Exit(1)
 		}
 	case <-sigCh:
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_ = server.Shutdown(ctx)
-		bridge.stopAudio()
+		bridge.Shutdown()
 	}
 }
 

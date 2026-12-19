@@ -18,10 +18,18 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+const (
+	wsWriteTimeout     = 3 * time.Second
+	wsPongWait         = 45 * time.Second
+	wsPingInterval     = 15 * time.Second
+	speakerQueueFrames = 16
+)
+
 type wsClient struct {
 	conn      *websocket.Conn
 	mu        sync.Mutex
 	closeOnce sync.Once
+	audio     *codecSession
 }
 
 func (c *wsClient) writeText(text string) error {
@@ -33,16 +41,60 @@ func (c *wsClient) writeBinary(data []byte) error {
 }
 
 func (c *wsClient) write(messageType int, data []byte) error {
+	if c.conn == nil {
+		return fmt.Errorf("websocket is not initialized")
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	_ = c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	_ = c.conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
 	return c.conn.WriteMessage(messageType, data)
+}
+
+func (c *wsClient) ping() error {
+	if c.conn == nil {
+		return fmt.Errorf("websocket is not initialized")
+	}
+	return c.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(wsWriteTimeout))
 }
 
 func (c *wsClient) close() {
 	c.closeOnce.Do(func() {
-		_ = c.conn.Close()
+		if c.conn != nil {
+			_ = c.conn.Close()
+		}
 	})
+}
+
+func startWSHeartbeat(client *wsClient) func() {
+	return startWSHeartbeatEvery(client, wsPingInterval)
+}
+
+func startWSHeartbeatEvery(client *wsClient, interval time.Duration) func() {
+	if interval <= 0 {
+		interval = wsPingInterval
+	}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				if err := client.ping(); err != nil {
+					client.close()
+					return
+				}
+			}
+		}
+	}()
+	return func() {
+		close(stop)
+		<-done
+	}
 }
 
 // Bridge owns the current phone connection, audio pipelines and shared state.
@@ -53,6 +105,7 @@ type Bridge struct {
 	speakerName string
 	virtualName string
 	denoiser    *Denoiser
+	codecMode   string
 
 	mu            sync.Mutex
 	ws            *wsClient
@@ -60,21 +113,35 @@ type Bridge struct {
 	connectedFrom string
 	connectedUser string
 
-	audioMu       sync.Mutex
-	capture       *SpeakerCapture
-	micSink       *MicSink
-	lastCap       *SpeakerCapture
-	lastSink      *MicSink
-	queue         chan []byte
-	pumpStop      chan struct{}
-	pumpDone      chan struct{}
-	queuedFrames  atomic.Int64
-	sentFrames    atomic.Int64
-	droppedFrames atomic.Int64
+	audioLifecycleMu sync.Mutex
+	audioMu          sync.Mutex
+	capture          *SpeakerCapture
+	micSink          *MicSink
+	lastCap          *SpeakerCapture
+	lastSink         *MicSink
+	queue            chan queuedSpeakerFrame
+	pumpStop         chan struct{}
+	pumpDone         chan struct{}
+	queuedFrames     atomic.Int64
+	sentFrames       atomic.Int64
+	droppedFrames    atomic.Int64
+	opusSentFrames   atomic.Int64
+	opusRecvFrames   atomic.Int64
+	opusPLCFrames    atomic.Int64
+	opusSeqGaps      atomic.Int64
+	opusDuplicates   atomic.Int64
+	opusErrors       atomic.Int64
 }
 
 // NewBridge creates the runtime state.
 func NewBridge(token, recordDir string, record bool, speakerName, virtualName string, denoiser *Denoiser) *Bridge {
+	return NewBridgeWithCodec(token, recordDir, record, speakerName, virtualName, denoiser, codecModeAuto)
+}
+
+// NewBridgeWithCodec creates runtime state with an explicit codec policy.
+// "auto" advertises Opus and falls back to PCM per client; "pcm" disables
+// Opus entirely.
+func NewBridgeWithCodec(token, recordDir string, record bool, speakerName, virtualName string, denoiser *Denoiser, codecMode string) *Bridge {
 	return &Bridge{
 		token:       token,
 		recordDir:   recordDir,
@@ -82,6 +149,7 @@ func NewBridge(token, recordDir string, record bool, speakerName, virtualName st
 		speakerName: speakerName,
 		virtualName: virtualName,
 		denoiser:    denoiser,
+		codecMode:   normalizeCodecMode(codecMode),
 	}
 }
 
@@ -101,6 +169,19 @@ func (b *Bridge) releaseReservation() {
 	b.mu.Unlock()
 }
 
+// finishClientSession keeps the connection slot reserved until its audio
+// pipeline has stopped, preventing a reconnect from racing with old cleanup.
+func (b *Bridge) finishClientSession(client *wsClient, cleanup func()) {
+	cleanup()
+	b.mu.Lock()
+	if b.ws == client {
+		b.ws = nil
+		b.connectedFrom = ""
+		b.connectedUser = ""
+	}
+	b.mu.Unlock()
+}
+
 func (b *Bridge) currentClient() *wsClient {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -108,16 +189,20 @@ func (b *Bridge) currentClient() *wsClient {
 }
 
 func (b *Bridge) startAudio() {
+	b.audioLifecycleMu.Lock()
+	defer b.audioLifecycleMu.Unlock()
+
 	b.audioMu.Lock()
 	if b.capture != nil {
 		b.audioMu.Unlock()
 		return
 	}
-	queue := make(chan []byte, 64)
+	queue := make(chan queuedSpeakerFrame, speakerQueueFrames)
 	stop := make(chan struct{})
 	done := make(chan struct{})
+	var captureSeq atomic.Uint32
 	capture := NewSpeakerCapture(func(pcm []byte) {
-		b.enqueue(queue, pcm)
+		b.enqueue(queue, queuedSpeakerFrame{pcm: pcm, seq: captureSeq.Add(1)})
 	}, b.speakerName)
 	sink := NewMicSink(b.recordDir, b.record, b.virtualName, b.denoiser)
 	b.capture = capture
@@ -128,6 +213,12 @@ func (b *Bridge) startAudio() {
 	b.queuedFrames.Store(0)
 	b.sentFrames.Store(0)
 	b.droppedFrames.Store(0)
+	b.opusSentFrames.Store(0)
+	b.opusRecvFrames.Store(0)
+	b.opusPLCFrames.Store(0)
+	b.opusSeqGaps.Store(0)
+	b.opusDuplicates.Store(0)
+	b.opusErrors.Store(0)
 	b.audioMu.Unlock()
 
 	capture.Start()
@@ -135,9 +226,9 @@ func (b *Bridge) startAudio() {
 	go b.pump(queue, stop, done)
 }
 
-func (b *Bridge) enqueue(queue chan []byte, pcm []byte) {
+func (b *Bridge) enqueue(queue chan queuedSpeakerFrame, frame queuedSpeakerFrame) {
 	select {
-	case queue <- pcm:
+	case queue <- frame:
 		b.queuedFrames.Add(1)
 	default:
 		select {
@@ -146,7 +237,7 @@ func (b *Bridge) enqueue(queue chan []byte, pcm []byte) {
 		default:
 		}
 		select {
-		case queue <- pcm:
+		case queue <- frame:
 			b.queuedFrames.Add(1)
 		default:
 			b.droppedFrames.Add(1)
@@ -154,21 +245,27 @@ func (b *Bridge) enqueue(queue chan []byte, pcm []byte) {
 	}
 }
 
-func (b *Bridge) pump(queue chan []byte, stop chan struct{}, done chan struct{}) {
+func (b *Bridge) pump(queue chan queuedSpeakerFrame, stop chan struct{}, done chan struct{}) {
 	defer close(done)
 	for {
 		select {
 		case <-stop:
 			return
-		case pcm := <-queue:
+		case frame := <-queue:
 			client := b.currentClient()
 			if client == nil {
 				b.droppedFrames.Add(1)
 				continue
 			}
-			message := make([]byte, len(pcm)+1)
-			message[0] = 0x01
-			copy(message[1:], pcm)
+			audio := client.audio
+			if audio == nil {
+				audio = newCodecSession()
+			}
+			message, usedOpus, encodeErr := audio.encodeSpeaker(frame)
+			if encodeErr != nil {
+				b.opusErrors.Add(1)
+				log.Printf("Opus 发送降级：%v", encodeErr)
+			}
 			if err := client.writeBinary(message); err != nil {
 				b.droppedFrames.Add(1)
 				log.Printf("发送音频失败：%v", err)
@@ -176,11 +273,17 @@ func (b *Bridge) pump(queue chan []byte, stop chan struct{}, done chan struct{})
 				continue
 			}
 			b.sentFrames.Add(1)
+			if usedOpus {
+				b.opusSentFrames.Add(1)
+			}
 		}
 	}
 }
 
 func (b *Bridge) stopAudio() {
+	b.audioLifecycleMu.Lock()
+	defer b.audioLifecycleMu.Unlock()
+
 	b.audioMu.Lock()
 	if b.capture == nil {
 		b.audioMu.Unlock()
@@ -203,6 +306,19 @@ func (b *Bridge) stopAudio() {
 	sink.Stop()
 }
 
+// Shutdown closes the active phone transport and stops all audio resources.
+func (b *Bridge) Shutdown() {
+	b.mu.Lock()
+	client := b.ws
+	b.mu.Unlock()
+	if client != nil {
+		client.close()
+		b.finishClientSession(client, b.stopAudio)
+		return
+	}
+	b.stopAudio()
+}
+
 func (b *Bridge) feedMic(pcm []byte) {
 	b.audioMu.Lock()
 	sink := b.micSink
@@ -219,7 +335,13 @@ func (b *Bridge) Status() map[string]any {
 	connected := b.ws != nil
 	client := b.connectedFrom
 	clientDevice := b.connectedUser
+	activeClient := b.ws
 	b.mu.Unlock()
+
+	speakerCodec, micCodec := codecPCM, codecPCM
+	if activeClient != nil && activeClient.audio != nil {
+		speakerCodec, micCodec = activeClient.audio.codecs()
+	}
 
 	b.audioMu.Lock()
 	running := b.capture != nil
@@ -257,6 +379,10 @@ func (b *Bridge) Status() map[string]any {
 		"audioRunning":    running,
 		"client":          client,
 		"clientDevice":    clientDevice,
+		"codecMode":       b.codecMode,
+		"codecs":          b.advertisedCodecs(),
+		"speakerCodec":    speakerCodec,
+		"micCodec":        micCodec,
 		"sampleRate":      sampleRate,
 		"channels":        speakerChannels,
 		"frameFrames":     frameFrames,
@@ -271,6 +397,12 @@ func (b *Bridge) Status() map[string]any {
 		"queuedFrames":    b.queuedFrames.Load(),
 		"sentFrames":      b.sentFrames.Load(),
 		"droppedFrames":   b.droppedFrames.Load(),
+		"opusSentFrames":  b.opusSentFrames.Load(),
+		"opusRecvFrames":  b.opusRecvFrames.Load(),
+		"opusPLCFrames":   b.opusPLCFrames.Load(),
+		"opusSeqGaps":     b.opusSeqGaps.Load(),
+		"opusDuplicates":  b.opusDuplicates.Load(),
+		"opusErrors":      b.opusErrors.Load(),
 		"micFrames":       micFrames,
 		"micWritten":      micWritten,
 		"denoiseEnabled":  b.denoiser != nil,
@@ -389,6 +521,26 @@ func validHost(host string) bool {
 	return !strings.Contains(host, "..")
 }
 
+func (b *Bridge) configMessage() map[string]any {
+	message := map[string]any{
+		"type":            "config",
+		"protocolVersion": 2,
+		"codecs":          b.advertisedCodecs(),
+		"sampleRate":      sampleRate,
+		"channels":        speakerChannels,
+		"frameFrames":     frameFrames,
+		"micChannels":     micChannels,
+	}
+	if b.opusEnabled() {
+		message["opus"] = map[string]any{
+			"frameMS":        frameMS,
+			"speakerBitrate": opusSpeakerBitrate,
+			"micBitrate":     opusMicBitrate,
+		}
+	}
+	return message
+}
+
 func (b *Bridge) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	if !tokenMatches(r, b.token) {
 		log.Printf("令牌无效，拒绝连接：%s", r.RemoteAddr)
@@ -411,38 +563,30 @@ func (b *Bridge) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client := &wsClient{conn: conn}
+	client := &wsClient{conn: conn, audio: newCodecSession()}
 	b.mu.Lock()
 	b.ws = client
 	b.connecting = false
 	b.connectedFrom = r.RemoteAddr
 	b.connectedUser = describeClientDevice(r.UserAgent())
 	b.mu.Unlock()
+
+	stopHeartbeat := startWSHeartbeat(client)
+	defer func() {
+		client.close()
+		stopHeartbeat()
+		b.finishClientSession(client, b.stopAudio)
+		log.Printf("手机已断开")
+	}()
 	b.startAudio()
 	log.Printf("手机已连接：%s", r.RemoteAddr)
 
-	defer func() {
-		b.mu.Lock()
-		if b.ws == client {
-			b.ws = nil
-			b.connectedFrom = ""
-			b.connectedUser = ""
-		}
-		b.mu.Unlock()
-		b.stopAudio()
-		client.close()
-		log.Printf("手机已断开")
-	}()
-
 	conn.SetReadLimit(4096)
-	_ = conn.SetReadDeadline(time.Now().Add(65 * time.Second))
-	cfg, _ := json.Marshal(map[string]any{
-		"type":        "config",
-		"sampleRate":  sampleRate,
-		"channels":    speakerChannels,
-		"frameFrames": frameFrames,
-		"micChannels": micChannels,
+	_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(wsPongWait))
 	})
+	cfg, _ := json.Marshal(b.configMessage())
 	if err := client.writeText(string(cfg)); err != nil {
 		return
 	}
@@ -452,20 +596,47 @@ func (b *Bridge) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			break
 		}
-		_ = conn.SetReadDeadline(time.Now().Add(65 * time.Second))
+		_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
 		switch messageType {
 		case websocket.BinaryMessage:
-			if len(data) >= 2 && data[0] == 0x02 {
+			if len(data) >= 2 && data[0] == audioMessagePCMToServer {
 				payload := data[1:]
 				if len(payload) != micFrameBytes {
 					log.Printf("丢弃异常麦克风帧：%d 字节", len(payload))
 					continue
 				}
 				b.feedMic(payload)
+			} else if len(data) >= opusHeaderBytes+1 && data[0] == audioMessageOpusToServer {
+				b.handleOpusMicFrame(client, data)
 			}
 		case websocket.TextMessage:
 			b.handleTextMessage(client, data)
 		}
+	}
+}
+
+func (b *Bridge) handleOpusMicFrame(client *wsClient, message []byte) {
+	if client.audio == nil {
+		return
+	}
+	if !b.opusEnabled() {
+		b.opusErrors.Add(1)
+		return
+	}
+	frames, stats, err := client.audio.decodeMicOpus(message)
+	for _, frame := range frames {
+		b.feedMic(frame)
+	}
+	b.opusSeqGaps.Add(int64(stats.gaps))
+	b.opusPLCFrames.Add(int64(stats.plcFrames))
+	b.opusDuplicates.Add(int64(stats.duplicates))
+	if err != nil {
+		b.opusErrors.Add(1)
+		log.Printf("接收 Opus 麦克风帧失败：%v", err)
+		return
+	}
+	if stats.duplicates == 0 {
+		b.opusRecvFrames.Add(1)
 	}
 }
 
@@ -508,14 +679,27 @@ func describeClientDevice(userAgent string) string {
 
 func (b *Bridge) handleTextMessage(client *wsClient, data []byte) {
 	var msg struct {
-		Type   string          `json:"type"`
-		Action string          `json:"action"`
-		T      json.RawMessage `json:"t"`
+		Type    string          `json:"type"`
+		Action  string          `json:"action"`
+		Speaker string          `json:"speaker"`
+		Mic     string          `json:"mic"`
+		T       json.RawMessage `json:"t"`
 	}
 	if err := json.Unmarshal(data, &msg); err != nil {
 		return
 	}
 	switch msg.Type {
+	case "negotiate":
+		if client.audio == nil {
+			client.audio = newCodecSession()
+		}
+		speaker, mic := client.audio.negotiate(msg.Speaker, msg.Mic, b.opusEnabled())
+		reply, _ := json.Marshal(map[string]any{
+			"type":    "negotiated",
+			"speaker": speaker,
+			"mic":     mic,
+		})
+		_ = client.writeText(string(reply))
 	case "ping":
 		var t any
 		if len(msg.T) > 0 {

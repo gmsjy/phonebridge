@@ -1,0 +1,20 @@
+# github.com/gen2brain/wasapi v0.1.1
+## explicit; go 1.24
+github.com/gen2brain/wasapi
+# github.com/gorilla/websocket v1.5.3
+## explicit; go 1.12
+github.com/gorilla/websocket
+# github.com/pion/opus v0.2.0
+## explicit; go 1.24.0
+github.com/pion/opus
+github.com/pion/opus/internal/bitdepth
+github.com/pion/opus/internal/celt
+github.com/pion/opus/internal/rangecoding
+github.com/pion/opus/internal/resample/silk
+github.com/pion/opus/internal/silk
+github.com/pion/opus/internal/slicetools
+# github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
+## explicit; go 1.13
+github.com/skip2/go-qrcode
+github.com/skip2/go-qrcode/bitset
+github.com/skip2/go-qrcode/reedsolomon
