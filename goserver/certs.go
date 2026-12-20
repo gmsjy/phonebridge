@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/tls"
@@ -8,39 +10,23 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
+	"log"
 	"math/big"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
 // lanIPs returns all active non-loopback IPv4 addresses on this machine.
 func lanIPs() []net.IP {
-	var out []net.IP
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return out
-	}
-	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		addrs, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, addr := range addrs {
-			ipNet, ok := addr.(*net.IPNet)
-			if !ok {
-				continue
-			}
-			ip4 := ipNet.IP.To4()
-			if ip4 == nil || ip4.IsLoopback() {
-				continue
-			}
-			out = append(out, ip4)
+	addrs := listNetworkAddresses()
+	out := make([]net.IP, 0, len(addrs))
+	for _, addr := range addrs {
+		if ip := net.ParseIP(addr.IP).To4(); ip != nil {
+			out = append(out, ip)
 		}
 	}
 	return out
@@ -48,19 +34,8 @@ func lanIPs() []net.IP {
 
 // primaryLANIP returns the IPv4 address used for the default route.
 func primaryLANIP() string {
-	if conn, err := net.DialTimeout("udp4", "8.8.8.8:80", 800*time.Millisecond); err == nil {
-		defer conn.Close()
-		if addr, ok := conn.LocalAddr().(*net.UDPAddr); ok && addr.IP.To4() != nil && !addr.IP.IsUnspecified() {
-			return addr.IP.String()
-		}
-	}
-	for _, ip := range lanIPs() {
-		if ip.IsPrivate() {
-			return ip.String()
-		}
-	}
-	if ips := lanIPs(); len(ips) > 0 {
-		return ips[0].String()
+	if addrs := networkAddresses(""); len(addrs) > 0 {
+		return addrs[0].IP
 	}
 	return "127.0.0.1"
 }
@@ -89,7 +64,87 @@ func certStillValid(certPath, keyPath, host string) bool {
 			return false
 		}
 	}
+	for _, ip := range lanIPs() {
+		if cert.VerifyHostname(ip.String()) != nil {
+			return false
+		}
+	}
 	return true
+}
+
+// certManager keeps the HTTPS certificate in sync with network interfaces.
+// USB tethering can appear after startup, so the SAN list must be refreshed at
+// runtime rather than only when the process starts.
+type certManager struct {
+	mu     sync.RWMutex
+	dir    string
+	host   string
+	cert   *tls.Certificate
+	serial []byte
+}
+
+func newCertManager(dir, host string) (*certManager, error) {
+	manager := &certManager{dir: dir, host: host}
+	if err := manager.refresh(); err != nil {
+		return nil, err
+	}
+	return manager, nil
+}
+
+func (m *certManager) refresh() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	certPath, keyPath, err := ensureCert(m.dir, m.host)
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(certPath)
+	if err != nil {
+		return err
+	}
+	block, _ := pem.Decode(data)
+	if block == nil {
+		return fmt.Errorf("证书不是 PEM 格式")
+	}
+	parsed, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return err
+	}
+	serial := parsed.SerialNumber.Bytes()
+	if m.cert != nil && bytes.Equal(m.serial, serial) {
+		return nil
+	}
+	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if err != nil {
+		return err
+	}
+	m.cert = &cert
+	m.serial = append([]byte(nil), serial...)
+	return nil
+}
+
+func (m *certManager) GetCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.cert == nil {
+		return nil, fmt.Errorf("证书尚未准备好")
+	}
+	return m.cert, nil
+}
+
+func (m *certManager) watch(ctx context.Context, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := m.refresh(); err != nil {
+				log.Printf("刷新 HTTPS 证书失败：%v", err)
+			}
+		}
+	}
 }
 
 // ensureCert creates or reuses a self-signed certificate with SAN entries for

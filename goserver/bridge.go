@@ -22,14 +22,19 @@ const (
 	wsWriteTimeout     = 3 * time.Second
 	wsPongWait         = 45 * time.Second
 	wsPingInterval     = 15 * time.Second
-	speakerQueueFrames = 16
+	wsReadLimit        = 64 * 1024
+	speakerQueueFrames = 6
+	maxSpeakerFrameAge = 120 * time.Millisecond
 )
 
 type wsClient struct {
-	conn      *websocket.Conn
-	mu        sync.Mutex
-	closeOnce sync.Once
-	audio     *codecSession
+	conn       *websocket.Conn
+	mu         sync.Mutex
+	closeOnce  sync.Once
+	audio      *codecSession
+	rtcMu      sync.Mutex
+	rtc        *webrtcSession
+	rtcOfferMu sync.Mutex
 }
 
 func (c *wsClient) writeText(text string) error {
@@ -59,6 +64,10 @@ func (c *wsClient) ping() error {
 
 func (c *wsClient) close() {
 	c.closeOnce.Do(func() {
+		rtc := c.detachRTC()
+		if rtc != nil {
+			rtc.Close()
+		}
 		if c.conn != nil {
 			_ = c.conn.Close()
 		}
@@ -106,6 +115,7 @@ type Bridge struct {
 	virtualName string
 	denoiser    *Denoiser
 	codecMode   string
+	advertiseIP string
 
 	mu            sync.Mutex
 	ws            *wsClient
@@ -125,12 +135,17 @@ type Bridge struct {
 	queuedFrames     atomic.Int64
 	sentFrames       atomic.Int64
 	droppedFrames    atomic.Int64
+	staleFrames      atomic.Int64
 	opusSentFrames   atomic.Int64
 	opusRecvFrames   atomic.Int64
 	opusPLCFrames    atomic.Int64
 	opusSeqGaps      atomic.Int64
 	opusDuplicates   atomic.Int64
 	opusErrors       atomic.Int64
+	rtcSpeakerFrames atomic.Int64
+	rtcMicFrames     atomic.Int64
+	rtcErrors        atomic.Int64
+	party            *PartyHub
 }
 
 // NewBridge creates the runtime state.
@@ -142,7 +157,7 @@ func NewBridge(token, recordDir string, record bool, speakerName, virtualName st
 // "auto" advertises Opus and falls back to PCM per client; "pcm" disables
 // Opus entirely.
 func NewBridgeWithCodec(token, recordDir string, record bool, speakerName, virtualName string, denoiser *Denoiser, codecMode string) *Bridge {
-	return &Bridge{
+	bridge := &Bridge{
 		token:       token,
 		recordDir:   recordDir,
 		record:      record,
@@ -151,6 +166,12 @@ func NewBridgeWithCodec(token, recordDir string, record bool, speakerName, virtu
 		denoiser:    denoiser,
 		codecMode:   normalizeCodecMode(codecMode),
 	}
+	bridge.party = newPartyHub(partyHubConfig{
+		token:       token,
+		speakerName: speakerName,
+		opusEnabled: bridge.opusEnabled(),
+	})
+	return bridge
 }
 
 func (b *Bridge) reserveConnection() bool {
@@ -202,7 +223,15 @@ func (b *Bridge) startAudio() {
 	done := make(chan struct{})
 	var captureSeq atomic.Uint32
 	capture := NewSpeakerCapture(func(pcm []byte) {
-		b.enqueue(queue, queuedSpeakerFrame{pcm: pcm, seq: captureSeq.Add(1)})
+		frame := queuedSpeakerFrame{
+			pcm:        pcm,
+			seq:        captureSeq.Add(1),
+			capturedAt: time.Now(),
+		}
+		if b.sendSpeakerOverWebRTC(frame) {
+			return
+		}
+		b.enqueue(queue, frame)
 	}, b.speakerName)
 	sink := NewMicSink(b.recordDir, b.record, b.virtualName, b.denoiser)
 	b.capture = capture
@@ -213,12 +242,16 @@ func (b *Bridge) startAudio() {
 	b.queuedFrames.Store(0)
 	b.sentFrames.Store(0)
 	b.droppedFrames.Store(0)
+	b.staleFrames.Store(0)
 	b.opusSentFrames.Store(0)
 	b.opusRecvFrames.Store(0)
 	b.opusPLCFrames.Store(0)
 	b.opusSeqGaps.Store(0)
 	b.opusDuplicates.Store(0)
 	b.opusErrors.Store(0)
+	b.rtcSpeakerFrames.Store(0)
+	b.rtcMicFrames.Store(0)
+	b.rtcErrors.Store(0)
 	b.audioMu.Unlock()
 
 	capture.Start()
@@ -252,9 +285,19 @@ func (b *Bridge) pump(queue chan queuedSpeakerFrame, stop chan struct{}, done ch
 		case <-stop:
 			return
 		case frame := <-queue:
+			if !frame.capturedAt.IsZero() && time.Since(frame.capturedAt) > maxSpeakerFrameAge {
+				b.droppedFrames.Add(1)
+				b.staleFrames.Add(1)
+				continue
+			}
 			client := b.currentClient()
 			if client == nil {
 				b.droppedFrames.Add(1)
+				continue
+			}
+			if client.webRTCReady() {
+				b.droppedFrames.Add(1)
+				b.staleFrames.Add(1)
 				continue
 			}
 			audio := client.audio
@@ -308,6 +351,9 @@ func (b *Bridge) stopAudio() {
 
 // Shutdown closes the active phone transport and stops all audio resources.
 func (b *Bridge) Shutdown() {
+	if b.party != nil {
+		b.party.Shutdown()
+	}
 	b.mu.Lock()
 	client := b.ws
 	b.mu.Unlock()
@@ -342,6 +388,11 @@ func (b *Bridge) Status() map[string]any {
 	if activeClient != nil && activeClient.audio != nil {
 		speakerCodec, micCodec = activeClient.audio.codecs()
 	}
+	transport := "wss"
+	if activeClient != nil && activeClient.webRTCReady() {
+		transport = "webrtc"
+		speakerCodec, micCodec = codecOpus, codecOpus
+	}
 
 	b.audioMu.Lock()
 	running := b.capture != nil
@@ -374,40 +425,50 @@ func (b *Bridge) Status() map[string]any {
 	if b.denoiser != nil {
 		strength = b.denoiser.Strength()
 	}
-	return map[string]any{
-		"connected":       connected,
-		"audioRunning":    running,
-		"client":          client,
-		"clientDevice":    clientDevice,
-		"codecMode":       b.codecMode,
-		"codecs":          b.advertisedCodecs(),
-		"speakerCodec":    speakerCodec,
-		"micCodec":        micCodec,
-		"sampleRate":      sampleRate,
-		"channels":        speakerChannels,
-		"frameFrames":     frameFrames,
-		"micChannels":     micChannels,
-		"captureDevice":   captureDevice,
-		"captureError":    nullableString(captureError),
-		"micSink":         micSinkLabel,
-		"micSinkError":    nullableString(micSinkError),
-		"recordFile":      nullableString(recordFile),
-		"virtualSpeaker":  b.virtualName,
-		"capturedFrames":  capturedFrames,
-		"queuedFrames":    b.queuedFrames.Load(),
-		"sentFrames":      b.sentFrames.Load(),
-		"droppedFrames":   b.droppedFrames.Load(),
-		"opusSentFrames":  b.opusSentFrames.Load(),
-		"opusRecvFrames":  b.opusRecvFrames.Load(),
-		"opusPLCFrames":   b.opusPLCFrames.Load(),
-		"opusSeqGaps":     b.opusSeqGaps.Load(),
-		"opusDuplicates":  b.opusDuplicates.Load(),
-		"opusErrors":      b.opusErrors.Load(),
-		"micFrames":       micFrames,
-		"micWritten":      micWritten,
-		"denoiseEnabled":  b.denoiser != nil,
-		"denoiseStrength": strength,
+	status := map[string]any{
+		"connected":        connected,
+		"audioRunning":     running,
+		"client":           client,
+		"clientDevice":     clientDevice,
+		"codecMode":        b.codecMode,
+		"codecs":           b.advertisedCodecs(),
+		"speakerCodec":     speakerCodec,
+		"micCodec":         micCodec,
+		"transport":        transport,
+		"sampleRate":       sampleRate,
+		"channels":         speakerChannels,
+		"frameFrames":      frameFrames,
+		"micChannels":      micChannels,
+		"captureDevice":    captureDevice,
+		"captureError":     nullableString(captureError),
+		"micSink":          micSinkLabel,
+		"micSinkError":     nullableString(micSinkError),
+		"recordFile":       nullableString(recordFile),
+		"virtualSpeaker":   b.virtualName,
+		"capturedFrames":   capturedFrames,
+		"queuedFrames":     b.queuedFrames.Load(),
+		"sentFrames":       b.sentFrames.Load(),
+		"droppedFrames":    b.droppedFrames.Load(),
+		"staleFrames":      b.staleFrames.Load(),
+		"opusSentFrames":   b.opusSentFrames.Load(),
+		"opusRecvFrames":   b.opusRecvFrames.Load(),
+		"opusPLCFrames":    b.opusPLCFrames.Load(),
+		"opusSeqGaps":      b.opusSeqGaps.Load(),
+		"opusDuplicates":   b.opusDuplicates.Load(),
+		"opusErrors":       b.opusErrors.Load(),
+		"rtcSpeakerFrames": b.rtcSpeakerFrames.Load(),
+		"rtcMicFrames":     b.rtcMicFrames.Load(),
+		"rtcErrors":        b.rtcErrors.Load(),
+		"micFrames":        micFrames,
+		"micWritten":       micWritten,
+		"denoiseEnabled":   b.denoiser != nil,
+		"denoiseStrength":  strength,
+		"networkIPs":       networkIPList(networkAddresses(b.advertiseIP)),
 	}
+	if b.party != nil {
+		status["party"] = b.party.status()
+	}
+	return status
 }
 
 func nullableString(s string) any {
@@ -417,7 +478,7 @@ func nullableString(s string) any {
 	return s
 }
 
-func newMux(b *Bridge, port int) *http.ServeMux {
+func newMux(b *Bridge, port int, advertiseIP string, certMgr *certManager) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
@@ -463,11 +524,10 @@ func newMux(b *Bridge, port int) *http.ServeMux {
 			http.Error(w, "setup is available only on the PC", http.StatusForbidden)
 			return
 		}
-		host := "127.0.0.1"
-		if q := r.URL.Query().Get("host"); validHost(q) {
-			host = q
-		} else if ip := primaryLANIP(); ip != "" {
-			host = ip
+		if certMgr != nil {
+			if err := certMgr.refresh(); err != nil {
+				log.Printf("刷新 HTTPS 证书失败：%v", err)
+			}
 		}
 		pagePort := port
 		if q := r.URL.Query().Get("port"); q != "" {
@@ -475,9 +535,27 @@ func newMux(b *Bridge, port int) *http.ServeMux {
 				pagePort = n
 			}
 		}
-		hostPort := net.JoinHostPort(host, strconv.Itoa(pagePort))
-		url := fmt.Sprintf("https://%s/?token=%s", hostPort, b.token)
-		html, err := renderSetupPage(url, b.token)
+		var addresses []setupAddress
+		if q := r.URL.Query().Get("host"); validHost(q) {
+			addresses = []setupAddress{{
+				URL:   fmt.Sprintf("https://%s/?token=%s", net.JoinHostPort(q, strconv.Itoa(pagePort)), b.token),
+				Label: "手动指定",
+				IP:    q,
+				Kind:  "manual",
+			}}
+		} else {
+			for _, addr := range networkAddresses(advertiseIP) {
+				addresses = append(addresses, setupAddress{
+					URL:         fmt.Sprintf("https://%s/?token=%s", net.JoinHostPort(addr.IP, strconv.Itoa(pagePort)), b.token),
+					Label:       networkKindLabel(addr.Kind),
+					Interface:   addr.Interface,
+					Description: addr.Description,
+					IP:          addr.IP,
+					Kind:        addr.Kind,
+				})
+			}
+		}
+		html, err := renderSetupPageWithAddresses(addresses, b.token)
 		if err != nil {
 			http.Error(w, "failed to render QR", http.StatusInternalServerError)
 			return
@@ -492,6 +570,24 @@ func newMux(b *Bridge, port int) *http.ServeMux {
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(b.Status())
+	})
+	mux.HandleFunc("/party", func(w http.ResponseWriter, r *http.Request) {
+		if websocket.IsWebSocketUpgrade(r) {
+			b.party.handleWebSocket(w, r)
+			return
+		}
+		if r.URL.Path != "/party" {
+			http.NotFound(w, r)
+			return
+		}
+		data, err := webassets.Files.ReadFile("party.html")
+		if err != nil {
+			http.Error(w, "party page not found", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		_, _ = w.Write(data)
 	})
 	mux.HandleFunc("/ws", b.handleWebSocket)
 	return mux
@@ -537,6 +633,12 @@ func (b *Bridge) configMessage() map[string]any {
 			"speakerBitrate": opusSpeakerBitrate,
 			"micBitrate":     opusMicBitrate,
 		}
+		message["webrtc"] = map[string]any{
+			"enabled":        true,
+			"udpPortMin":     webrtcUDPPortMin,
+			"udpPortMax":     webrtcUDPPortMax,
+			"reorderDelayMS": webrtcMicReorderDelay.Milliseconds(),
+		}
 	}
 	return message
 }
@@ -581,7 +683,7 @@ func (b *Bridge) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	b.startAudio()
 	log.Printf("手机已连接：%s", r.RemoteAddr)
 
-	conn.SetReadLimit(4096)
+	conn.SetReadLimit(wsReadLimit)
 	_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
 	conn.SetPongHandler(func(string) error {
 		return conn.SetReadDeadline(time.Now().Add(wsPongWait))
@@ -683,12 +785,20 @@ func (b *Bridge) handleTextMessage(client *wsClient, data []byte) {
 		Action  string          `json:"action"`
 		Speaker string          `json:"speaker"`
 		Mic     string          `json:"mic"`
+		SDP     string          `json:"sdp"`
 		T       json.RawMessage `json:"t"`
 	}
 	if err := json.Unmarshal(data, &msg); err != nil {
 		return
 	}
 	switch msg.Type {
+	case "webrtc-offer":
+		if msg.SDP == "" {
+			return
+		}
+		go b.handleWebRTCOffer(client, msg.SDP)
+	case "webrtc-fallback":
+		client.fallbackWebRTC(true)
 	case "negotiate":
 		if client.audio == nil {
 			client.audio = newCodecSession()

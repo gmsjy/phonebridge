@@ -221,7 +221,8 @@ func resolveRenderDevice(name string) (id, label string, err error) {
 const (
 	virtualPlaybackRetryInitial = 500 * time.Millisecond
 	virtualPlaybackRetryMax     = 5 * time.Second
-	micInputQueueFrames         = 16
+	micInputQueueFrames         = 6
+	micPlaybackQueueFrames      = 6
 )
 
 type playbackStream interface {
@@ -289,7 +290,7 @@ func (s *MicSink) Start() {
 		close(s.doneCh)
 		return
 	}
-	s.playCh = make(chan []byte, 16)
+	s.playCh = make(chan []byte, micPlaybackQueueFrames)
 	go s.playLoop()
 }
 

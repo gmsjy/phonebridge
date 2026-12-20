@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/pion/opus"
 )
@@ -34,8 +35,9 @@ const (
 var errUnexpectedOpusFrameSize = errors.New("unexpected Opus frame duration")
 
 type queuedSpeakerFrame struct {
-	pcm []byte
-	seq uint32
+	pcm        []byte
+	seq        uint32
+	capturedAt time.Time
 }
 
 type opusDecodeStats struct {
@@ -122,6 +124,13 @@ func (s *codecSession) codecs() (string, string) {
 	return s.speaker, s.mic
 }
 
+func (s *codecSession) observeMicSequence(seq uint32) {
+	s.mu.Lock()
+	s.lastMicSeq = seq
+	s.haveMicSeq = true
+	s.mu.Unlock()
+}
+
 func newOpusEncoder(channels, bitrate int, application opus.Application) (*opus.Encoder, error) {
 	return opus.NewEncoder(
 		opus.WithSampleRate(sampleRate),
@@ -171,11 +180,18 @@ func (s *codecSession) encodeSpeaker(frame queuedSpeakerFrame) ([]byte, bool, er
 // with bounded packet-loss concealment. Large gaps reset the decoder instead
 // of expanding one network stall into many frames of synthetic audio.
 func (s *codecSession) decodeMicOpus(message []byte) ([][]byte, opusDecodeStats, error) {
-	var stats opusDecodeStats
 	seq, payload, err := parseOpusAudioMessage(message, audioMessageOpusToServer)
 	if err != nil {
-		return nil, stats, err
+		return nil, opusDecodeStats{}, err
 	}
+	return s.decodeMicOpusPacket(seq, payload)
+}
+
+// decodeMicOpusPacket decodes a raw Opus packet together with its transport
+// sequence number. WebRTC uses this path so RTP and WSS share the same
+// bounded PLC behavior instead of maintaining two different concealment rules.
+func (s *codecSession) decodeMicOpusPacket(seq uint32, payload []byte) ([][]byte, opusDecodeStats, error) {
+	var stats opusDecodeStats
 	if len(payload) > opusMaxPacketBytes {
 		return nil, stats, fmt.Errorf("Opus 包过大：%d", len(payload))
 	}

@@ -2,22 +2,90 @@ package main
 
 import (
 	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"html"
 	"strings"
 
 	qrcode "github.com/skip2/go-qrcode"
 )
 
+type setupAddress struct {
+	URL         string
+	Label       string
+	Interface   string
+	Description string
+	IP          string
+	Kind        string
+}
+
+type setupQRItem struct {
+	URL string
+	QR  string
+}
+
 func renderSetupPage(url, token string) (string, error) {
-	png, err := qrcode.Encode(url, qrcode.High, 320)
+	return renderSetupPageWithAddresses([]setupAddress{{
+		URL:   url,
+		Label: "当前地址",
+		Kind:  "other",
+	}}, token)
+}
+
+func renderSetupPageWithAddresses(addresses []setupAddress, token string) (string, error) {
+	if len(addresses) == 0 {
+		return "", fmt.Errorf("没有可用的连接地址")
+	}
+	items := make([]setupQRItem, 0, len(addresses))
+	ips := make([]string, 0, len(addresses))
+	for _, address := range addresses {
+		png, err := qrcode.Encode(address.URL, qrcode.High, 320)
+		if err != nil {
+			return "", err
+		}
+		items = append(items, setupQRItem{
+			URL: address.URL,
+			QR:  "data:image/png;base64," + base64.StdEncoding.EncodeToString(png),
+		})
+		ips = append(ips, address.IP)
+	}
+	first := items[0]
+	var list strings.Builder
+	for i, address := range addresses {
+		className := "address-item"
+		if i == 0 {
+			className += " active"
+		}
+		label := address.Label
+		if label == "" {
+			label = networkKindLabel(address.Kind)
+		}
+		meta := address.IP
+		if address.Interface != "" {
+			meta = address.Interface + " · " + meta
+		}
+		if address.Description != "" {
+			meta += " · " + address.Description
+		}
+		fmt.Fprintf(&list,
+			`<button type="button" class="%s" data-qr="%s" data-url="%s"><span class="address-kind">%s</span><span class="address-meta">%s</span></button>`,
+			className,
+			html.EscapeString(items[i].QR),
+			html.EscapeString(items[i].URL),
+			html.EscapeString(label),
+			html.EscapeString(meta),
+		)
+	}
+	networkJSON, err := json.Marshal(ips)
 	if err != nil {
 		return "", err
 	}
-	qrURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
 	replacer := strings.NewReplacer(
-		"__QR__", html.EscapeString(qrURI),
-		"__URL__", html.EscapeString(url),
+		"__QR__", html.EscapeString(first.QR),
+		"__URL__", html.EscapeString(first.URL),
 		"__TOKEN__", html.EscapeString(token),
+		"__ADDRESS_LIST__", list.String(),
+		"__NETWORK_IPS__", string(networkJSON),
 	)
 	return replacer.Replace(setupHTML), nil
 }
@@ -80,11 +148,35 @@ const setupHTML = `<!DOCTYPE html>
       border-radius: 10px; text-align: left;
       font-size: 13px; word-break: break-all; user-select: all;
     }
+    .address-list { display: grid; gap: 8px; margin-top: 14px; text-align: left; }
+    .address-item {
+      width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
+      background: var(--surface-2); color: var(--text); text-align: left; cursor: pointer;
+      font-size: 13px; font-weight: 400;
+    }
+    .address-item:hover { background: #222a3b; border-color: #3a4560; }
+    .address-item.active {
+      background: #1d2740; border-color: var(--accent);
+      box-shadow: 0 0 0 2px rgba(91, 140, 255, .15);
+    }
+    .address-kind { display: block; font-weight: 650; color: var(--text); }
+    .address-item.active .address-kind { color: #9db8ff; }
+    .address-meta {
+      display: block; margin-top: 2px; color: var(--muted); font-size: 12px; word-break: break-all;
+    }
     button {
       width: 100%; padding: 12px; border: 0; border-radius: 10px; background: #5b8cff;
       color: #fff; font-size: 15px; font-weight: 600; cursor: pointer;
     }
     button:hover { background: #6b98ff; }
+    .network-notice {
+      margin-top: 12px; padding: 10px 12px; border: 1px solid rgba(243, 181, 74, .35);
+      border-radius: 10px; background: rgba(243, 181, 74, .08); color: #ffd58f;
+      font-size: 12px; text-align: left;
+    }
+    .network-notice button {
+      width: auto; margin-top: 8px; padding: 6px 10px; font-size: 12px;
+    }
     .status-panel { min-width: 0; }
     .panel-head {
       display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px;
@@ -122,6 +214,15 @@ const setupHTML = `<!DOCTYPE html>
       margin-top: 12px; padding: 10px 12px; border-radius: 10px;
       background: rgba(255, 107, 114, .1); color: #ffb6ba; font-size: 12px; word-break: break-word;
     }
+    .party-device-list { display: grid; gap: 8px; margin-top: 10px; }
+    .party-device-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 9px 10px; border: 1px solid var(--line); border-radius: 9px;
+      background: #171c29; font-size: 12px;
+    }
+    .party-device-id { min-width: 0; font-weight: 600; word-break: break-all; }
+    .party-device-meta { flex: none; color: var(--muted); text-align: right; }
+    .party-device-meta.party-device-dropped { color: var(--warn); }
     .hint {
       margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--line);
       color: var(--muted); font-size: 13px;
@@ -142,15 +243,20 @@ const setupHTML = `<!DOCTYPE html>
     <div class="page-head">
       <div>
         <h1>扫码连接手机音响</h1>
-        <div class="sub">手机与电脑需在同一个 Wi-Fi / 局域网</div>
+        <div class="sub">手机与电脑需在同一个 Wi-Fi、USB 网络共享或局域网</div>
       </div>
       <div class="page-status warn" id="overallStatus"><span class="dot"></span><span id="overallText">正在读取设备状态</span></div>
     </div>
     <div class="layout">
       <section class="connect-col">
-        <div class="qr"><img src="__QR__" alt="手机扫码连接二维码"></div>
+        <div class="qr"><img id="qrImage" src="__QR__" alt="手机扫码连接二维码"></div>
+        <div class="address-list" id="addressList">__ADDRESS_LIST__</div>
         <div class="url" id="url">__URL__</div>
         <button id="copyBtn">复制网址</button>
+        <div class="network-notice" id="networkNotice" hidden>
+          检测到网络地址变化，请刷新页面更新二维码。
+          <button type="button" id="reloadBtn">刷新地址</button>
+        </div>
       </section>
       <section class="status-panel" aria-live="polite">
         <div class="panel-head">
@@ -172,13 +278,19 @@ const setupHTML = `<!DOCTYPE html>
           <div class="device-row"><span>虚拟声卡目标</span><strong id="virtualSpeaker">—</strong></div>
           <div class="device-error" id="deviceError" hidden></div>
         </div>
+        <div class="device-card">
+          <div class="card-head"><span class="card-title">Party 派对模式</span><span class="badge" id="partyBadge">0 / 4 台</span></div>
+          <div class="device-meta" id="partySummary">暂无设备</div>
+          <div class="party-device-list" id="partyDevices"></div>
+        </div>
       </section>
     </div>
     <div class="hint">
       <p>1. 用手机相机或浏览器扫二维码。</p>
-      <p>2. 首次打开如提示证书不受信任，点 <b>高级 → 继续前往</b>。</p>
-      <p>3. 用完整地址打开一次后，可点页面里的“安装到主屏幕”，以后自动连接。</p>
-      <p>4. 本次令牌：<span class="token">__TOKEN__</span></p>
+      <p>2. 如使用手机 USB 网络共享，选择标有“USB 网络共享”的地址；首次使用需把该网络设为专用网络或允许防火墙。</p>
+      <p>3. 首次打开如提示证书不受信任，点 <b>高级 → 继续前往</b>。</p>
+      <p>4. 用完整地址打开一次后，可点页面里的“安装到主屏幕”，以后自动连接。</p>
+      <p>5. 本次令牌：<span class="token">__TOKEN__</span></p>
     </div>
   </main>
   <script>
@@ -192,10 +304,23 @@ const setupHTML = `<!DOCTYPE html>
       }
     });
 
+    const addressButtons = Array.from(document.querySelectorAll('.address-item'));
+    addressButtons.forEach((button) => {
+      button.addEventListener('click', () => {
+        addressButtons.forEach((item) => item.classList.remove('active'));
+        button.classList.add('active');
+        document.getElementById('qrImage').src = button.dataset.qr;
+        document.getElementById('url').textContent = button.dataset.url;
+        document.getElementById('copyBtn').textContent = '复制网址';
+      });
+    });
+    document.getElementById('reloadBtn').addEventListener('click', () => location.reload());
+
     const tokenNode = document.querySelector('.token');
     const token = tokenNode ? tokenNode.textContent.trim() : '';
     const $ = (id) => document.getElementById(id);
     let refreshing = false;
+    const initialNetworkIPs = __NETWORK_IPS__;
 
     function setOverall(kind, text) {
       $('overallStatus').className = 'page-status ' + kind;
@@ -208,15 +333,62 @@ const setupHTML = `<!DOCTYPE html>
       node.textContent = text;
     }
 
+    const partyChannelNames = { mono: '单声道', left: '左声道', right: '右声道' };
+
+    function renderParty(party) {
+      const devices = party && Array.isArray(party.devices) ? party.devices : [];
+      const maxDevices = party && Number.isFinite(party.maxDevices) ? party.maxDevices : 4;
+      const playing = party && party.playing === true;
+      setBadge(
+        'partyBadge',
+        devices.length === 0 ? '' : (playing ? 'ok' : 'warn'),
+        devices.length === 0 ? '0 / ' + maxDevices + ' 台' : '已连接 ' + devices.length + ' / ' + maxDevices + ' 台'
+      );
+      const list = $('partyDevices');
+      list.replaceChildren();
+      if (devices.length === 0) {
+        $('partySummary').textContent = '暂无设备，手机打开 /party 页面加入后可在此查看。';
+        return;
+      }
+      $('partySummary').textContent = (playing ? '正在同步播放' : '已暂停') +
+        '；服务端已接入 ' + devices.length + ' 台设备';
+      const sorted = devices.slice().sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')));
+      for (const device of sorted) {
+        const row = document.createElement('div');
+        row.className = 'party-device-row';
+        const id = document.createElement('span');
+        id.className = 'party-device-id';
+        id.textContent = String(device.id || '未知设备');
+        const meta = document.createElement('span');
+        meta.className = 'party-device-meta';
+        const dropped = Number(device.droppedFrames) || 0;
+        meta.textContent = (partyChannelNames[device.channel] || String(device.channel || 'mono')) +
+          ' · ' + String(device.codec || 'pcm').toUpperCase() +
+          (dropped > 0 ? ' · 丢帧 ' + dropped : '');
+        if (dropped > 0) meta.classList.add('party-device-dropped');
+        row.appendChild(id);
+        row.appendChild(meta);
+        list.appendChild(row);
+      }
+    }
+
     function renderStatus(data) {
       const connected = data.connected === true;
       const running = data.audioRunning === true;
+      const party = data.party && typeof data.party === 'object' ? data.party : {};
+      const partyDevices = Array.isArray(party.devices) ? party.devices : [];
+      renderParty(party);
 
       if (connected) {
         setOverall('ok', '手机已连接');
         setBadge('connectionBadge', 'ok', '已连接');
         $('clientName').textContent = data.clientDevice || '手机浏览器';
         $('clientAddress').textContent = data.client ? '设备地址 ' + data.client : '设备地址未知';
+      } else if (partyDevices.length > 0) {
+        setOverall('ok', 'Party 已连接 ' + partyDevices.length + ' 台');
+        setBadge('connectionBadge', '', '未连接');
+        $('clientName').textContent = '单机模式暂无设备';
+        $('clientAddress').textContent = 'Party 模式有 ' + partyDevices.length + ' 台设备在线';
       } else {
         setOverall('warn', '等待手机连接');
         setBadge('connectionBadge', '', '未连接');
@@ -251,6 +423,11 @@ const setupHTML = `<!DOCTYPE html>
       if (data.micSinkError) errors.push('手机麦克风：' + data.micSinkError);
       $('deviceError').hidden = errors.length === 0;
       $('deviceError').textContent = errors.join('；');
+
+      const currentIPs = Array.isArray(data.networkIPs) ? data.networkIPs : [];
+      if (JSON.stringify(currentIPs) !== JSON.stringify(initialNetworkIPs)) {
+        $('networkNotice').hidden = false;
+      }
     }
 
     async function refreshStatus() {

@@ -13,6 +13,7 @@ const state = {
   recvFrames: 0,
   sentFrames: 0,
   underruns: 0,
+  droppedAudio: 0,
   buffered: 0,
   rtt: null,
   config: {
@@ -47,15 +48,37 @@ const state = {
   lastMessageAt: 0,
   statusRefreshing: false,
   wakeLockPromise: null,
+  rtcPeer: null,
+  rtcTransceiver: null,
+  rtcRemoteStream: null,
+  rtcRemoteSource: null,
+  rtcRemoteAnalyser: null,
+  rtcMeterGain: null,
+  rtcAudio: null,
+  rtcConnected: false,
+  rtcMicAttached: false,
+  rtcDisabled: false,
+  rtcFallbackTimer: null,
+  wssSpeakerConnected: false,
+  rtcMicGeneration: 0,
+  rtcMicPending: false,
+  rtcFallbackCount: 0,
+  rtcFallbackReason: '',
+  rtcStats: null,
+  rtcStatsAt: 0,
+  rtcStatsPending: false,
 };
 
 const TOKEN_KEY = 'bridge-token';
 const WS_PING_INTERVAL_MS = 2000;
 const WS_SILENCE_TIMEOUT_MS = 15000;
-const MAX_WS_BUFFERED_BYTES = 128 * 1024;
-const MAX_OPUS_WS_BUFFERED_BYTES = 8 * 1024;
+const MAX_WS_BUFFERED_BYTES = 32 * 1024;
+const MAX_OPUS_WS_BUFFERED_BYTES = 3 * 1024;
 const STATUS_TIMEOUT_MS = 2500;
 const OPUS_HEADER_BYTES = 5;
+const WEBRTC_JITTER_TARGET_MS = 20;
+const WEBRTC_GATHER_TIMEOUT_MS = 2500;
+const WEBRTC_DISCONNECT_GRACE_MS = 4500;
 
 // 令牌获取顺序：URL 参数 > localStorage（主屏幕启动时 URL 没参数）
 // URL 里的令牌在 WebSocket 握手成功后才写入 localStorage，避免错误令牌覆盖已配对令牌。
@@ -134,6 +157,12 @@ async function connect(manual = false) {
   ws.binaryType = 'arraybuffer';
   state.ws = ws;
   state.lastMessageAt = 0;
+  state.rtcDisabled = false;
+  state.rtcFallbackCount = 0;
+  state.rtcFallbackReason = '';
+  state.rtcStats = null;
+  state.rtcStatsAt = 0;
+  state.rtcStatsPending = false;
   resetCodecState();
 
   ws.onopen = () => {
@@ -170,8 +199,19 @@ async function connect(manual = false) {
         negotiateInitialCodec(ws, msg).catch((err) => {
           log('Opus 能力协商失败：' + (err.message || err));
         });
+        startWebRTC(ws).catch((err) => {
+          log('WebRTC 启动失败：' + (err.message || err));
+        });
       } else if (msg.type === 'negotiated') {
         applyNegotiatedCodec(ws, msg);
+      } else if (msg.type === 'webrtc-answer') {
+        applyWebRTCAnswer(ws, msg).catch((err) => {
+          fallbackToWSS(ws, true, err.message || String(err));
+        });
+      } else if (msg.type === 'webrtc-ready') {
+        activateWebRTC(ws, msg);
+      } else if (msg.type === 'webrtc-fallback') {
+        fallbackToWSS(ws, false, msg.reason || 'WebRTC 不可用');
       } else if (msg.type === 'pong') {
         if (typeof msg.t === 'number') state.rtt = performance.now() - msg.t;
       } else if (msg.type === 'media-control' && msg.action === 'toggle') {
@@ -187,6 +227,7 @@ async function connect(manual = false) {
     const buf = event.data;
     if (!buf || buf.byteLength < 2) return;
     const kind = new Uint8Array(buf, 0, 1)[0];
+    if (state.rtcConnected && (kind === 0x01 || kind === 0x03)) return;
     if (kind === 0x01) {
       const expected = state.config.frameFrames * state.config.channels * 2;
       if (buf.byteLength !== expected + 1) {
@@ -213,6 +254,7 @@ async function connect(manual = false) {
     $('micBtn').disabled = true;
     $('mediaBtn').disabled = true;
     $('mediaHint').textContent = '控制电脑正在播放的音乐或视频';
+    closeWebRTC();
     resetCodecState();
     teardownAudio();
     const diagnosis = await diagnoseClose();
@@ -336,6 +378,352 @@ function resetCodecState() {
   state.opusRecvGaps = 0;
   state.micNextSeq = 1;
   state.micNextTimestamp = 0;
+}
+
+function webRTCSupported() {
+  return Boolean(
+    state.config.webrtc &&
+    state.config.webrtc.enabled &&
+    typeof window.RTCPeerConnection === 'function'
+  );
+}
+
+function isWebRTCMediaActive() {
+  return Boolean(
+    state.rtcConnected &&
+    state.rtcPeer &&
+    state.rtcRemoteStream
+  );
+}
+
+function waitForIceGathering(pc) {
+  if (pc.iceGatheringState === 'complete') return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      pc.removeEventListener('icegatheringstatechange', onState);
+      resolve();
+    };
+    const onState = () => {
+      if (pc.iceGatheringState === 'complete') finish();
+    };
+    const timer = setTimeout(finish, WEBRTC_GATHER_TIMEOUT_MS);
+    pc.addEventListener('icegatheringstatechange', onState);
+  });
+}
+
+function enableWebRTCNack(sdp) {
+  const lines = String(sdp).split(/\r?\n/);
+  const rtpmapIndex = lines.findIndex((line) => /^a=rtpmap:\d+ opus\/48000\//i.test(line));
+  if (rtpmapIndex < 0) return sdp;
+  const payloadType = lines[rtpmapIndex].match(/^a=rtpmap:(\d+) /i);
+  if (!payloadType) return sdp;
+  const feedback = `a=rtcp-fb:${payloadType[1]} nack`;
+  if (lines.some((line) => line.toLowerCase() === feedback.toLowerCase())) return sdp;
+  lines.splice(rtpmapIndex + 1, 0, feedback);
+  return lines.join('\r\n');
+}
+
+async function startWebRTC(ws) {
+  if (!webRTCSupported() || state.rtcPeer || state.rtcDisabled) return;
+  if (!isCurrentSocket(ws)) return;
+
+  let pc;
+  try {
+    pc = new RTCPeerConnection({ iceServers: [] });
+    state.rtcPeer = pc;
+    const transceiver = pc.addTransceiver('audio', { direction: 'sendrecv' });
+    const capabilities = RTCRtpReceiver.getCapabilities
+      ? RTCRtpReceiver.getCapabilities('audio')
+      : null;
+    const opusCodecs = capabilities
+      ? capabilities.codecs.filter((codec) => codec.mimeType.toLowerCase() === 'audio/opus')
+      : [];
+    if (opusCodecs.length && typeof transceiver.setCodecPreferences === 'function') {
+      transceiver.setCodecPreferences(opusCodecs);
+    }
+
+    state.rtcTransceiver = transceiver;
+    state.rtcConnected = false;
+    state.rtcMicAttached = false;
+
+    pc.addEventListener('track', (event) => {
+      if (state.rtcPeer !== pc || event.track.kind !== 'audio') return;
+      const stream = event.streams && event.streams[0]
+        ? event.streams[0]
+        : new MediaStream([event.track]);
+      state.rtcRemoteStream = stream;
+      createWebRTCAudio(stream);
+      if ('jitterBufferTarget' in event.receiver) {
+        try {
+          event.receiver.jitterBufferTarget = WEBRTC_JITTER_TARGET_MS;
+        } catch {}
+      }
+      applyWebRTCSpeakerRoute();
+      log('WebRTC 远端音频轨道已就绪');
+    });
+
+    pc.addEventListener('connectionstatechange', () => {
+      if (state.rtcPeer !== pc) return;
+      setWebRTCFallbackTimer(null);
+      log('WebRTC 状态：' + pc.connectionState);
+      if (pc.connectionState === 'disconnected') {
+        setWebRTCFallbackTimer(() => {
+          if (state.rtcPeer === pc && pc.connectionState === 'disconnected') {
+            fallbackToWSS(ws, true, 'WebRTC 连接中断');
+          }
+        }, WEBRTC_DISCONNECT_GRACE_MS);
+      } else if (pc.connectionState === 'failed') {
+        fallbackToWSS(ws, true, 'WebRTC 连接失败');
+      }
+    });
+    pc.addEventListener('icecandidateerror', (event) => {
+      log(`WebRTC ICE 候选失败：${event.errorCode || ''} ${event.errorText || ''}`);
+    });
+
+    const offer = await pc.createOffer();
+    offer.sdp = enableWebRTCNack(offer.sdp);
+    await pc.setLocalDescription(offer);
+    await waitForIceGathering(pc);
+    if (!isCurrentSocket(ws) || state.rtcPeer !== pc || !pc.localDescription) return;
+    ws.send(JSON.stringify({ type: 'webrtc-offer', sdp: pc.localDescription.sdp }));
+    log('WebRTC offer 已发送');
+  } catch (err) {
+    if (state.rtcPeer === pc) {
+      closeWebRTC();
+      state.rtcFallbackCount++;
+      state.rtcFallbackReason = err.message || String(err);
+    }
+    state.rtcDisabled = true;
+    throw err;
+  }
+}
+
+async function applyWebRTCAnswer(ws, msg) {
+  const pc = state.rtcPeer;
+  if (!isCurrentSocket(ws) || !pc || typeof msg.sdp !== 'string') return;
+  await pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+}
+
+function activateWebRTC(ws, msg) {
+  if (!isCurrentSocket(ws) || !state.rtcPeer) return;
+  state.rtcConnected = true;
+  state.rtcDisabled = false;
+  applyWebRTCSpeakerRoute();
+  attachMicToWebRTC(ws).catch((err) => {
+    log('WebRTC 麦克风挂接失败，继续使用 WSS：' + (err.message || err));
+  });
+  log(`WebRTC 已启用，UDP ${msg.udpPortMin || ''}-${msg.udpPortMax || ''}`);
+}
+
+function setWebRTCFallbackTimer(callback, delay = 0) {
+  if (state.rtcFallbackTimer) {
+    clearTimeout(state.rtcFallbackTimer);
+    state.rtcFallbackTimer = null;
+  }
+  if (callback) state.rtcFallbackTimer = setTimeout(callback, delay);
+}
+
+function fallbackToWSS(ws, notifyServer, reason) {
+  if (!isCurrentSocket(ws) && state.ws !== ws) return;
+  if (!state.rtcPeer && !state.rtcConnected) return;
+  log('WebRTC 回退到 WSS：' + reason);
+  state.rtcFallbackCount++;
+  state.rtcFallbackReason = reason || 'WebRTC 不可用';
+  closeWebRTC();
+  state.rtcDisabled = true;
+  if (notifyServer && isCurrentSocket(ws)) {
+    try {
+      ws.send(JSON.stringify({ type: 'webrtc-fallback' }));
+    } catch {}
+  }
+}
+
+function createWebRTCAudio(stream) {
+  if (state.rtcAudio) {
+    state.rtcAudio.srcObject = stream;
+    return;
+  }
+  const audio = new Audio();
+  audio.autoplay = true;
+  audio.playsInline = true;
+  audio.muted = true;
+  audio.preload = 'auto';
+  audio.volume = Math.max(0, Math.min(1, Number($('vol').value) / 100));
+  audio.srcObject = stream;
+  state.rtcAudio = audio;
+  const playing = audio.play();
+  if (playing && playing.catch) {
+    playing.catch((err) => {
+      log('WebRTC 音频元素启动失败：' + (err.message || err));
+    });
+  }
+}
+
+function applyWebRTCSpeakerRoute() {
+  const active = isWebRTCMediaActive();
+  const audible = active && state.speakerOn;
+  if (state.rtcAudio) {
+    state.rtcAudio.muted = !audible;
+    state.rtcAudio.volume = Math.max(0, Math.min(1, Number($('vol').value) / 100));
+  }
+  if (!audible) {
+    releaseWebRTCSpeakerRoute();
+    return;
+  }
+  if (state.rtcRemoteSource) return;
+  if (!state.speakerNode || !state.gain || !state.ctx) return;
+  if (state.wssSpeakerConnected) {
+    try {
+      state.speakerNode.disconnect(state.gain);
+    } catch {}
+    state.wssSpeakerConnected = false;
+  }
+  try {
+    const source = state.ctx.createMediaStreamSource(state.rtcRemoteStream);
+    const analyser = state.ctx.createAnalyser();
+    analyser.fftSize = 512;
+    const meterGain = state.ctx.createGain();
+    meterGain.gain.value = 0;
+    source.connect(analyser);
+    analyser.connect(meterGain).connect(state.ctx.destination);
+    state.rtcRemoteSource = source;
+    state.rtcRemoteAnalyser = analyser;
+    state.rtcMeterGain = meterGain;
+    state.buffered = 0;
+    state.underruns = 0;
+    closeSpeakerDecoder();
+    const playing = state.rtcAudio && state.rtcAudio.play();
+    if (playing && playing.catch) {
+      playing.catch((err) => {
+        fallbackToWSS(state.ws, true, `WebRTC 播放失败：${err.message || err}`);
+      });
+    }
+  } catch (err) {
+    log('连接 WebRTC 播放节点失败：' + (err.message || err));
+    releaseWebRTCSpeakerRoute();
+  }
+}
+
+function releaseWebRTCSpeakerRoute() {
+  if (state.rtcAudio && (!state.rtcConnected || !state.speakerOn)) {
+    state.rtcAudio.muted = true;
+  }
+  if (state.rtcRemoteSource) {
+    try {
+      state.rtcRemoteSource.disconnect();
+    } catch {}
+    state.rtcRemoteSource = null;
+  }
+  if (state.rtcRemoteAnalyser) {
+    try {
+      state.rtcRemoteAnalyser.disconnect();
+    } catch {}
+    state.rtcRemoteAnalyser = null;
+  }
+  if (state.rtcMeterGain) {
+    try {
+      state.rtcMeterGain.disconnect();
+    } catch {}
+    state.rtcMeterGain = null;
+  }
+  if (
+    state.speakerOn &&
+    state.speakerNode &&
+    state.gain &&
+    !state.wssSpeakerConnected
+  ) {
+    try {
+      state.speakerNode.port.postMessage({ type: 'reset' });
+      state.speakerNode.connect(state.gain);
+      state.wssSpeakerConnected = true;
+    } catch (err) {
+      log('恢复 WSS 播放节点失败：' + (err.message || err));
+    }
+  }
+}
+
+function detachMicFromWebRTC() {
+  state.rtcMicGeneration++;
+  state.rtcMicPending = false;
+  state.rtcMicAttached = false;
+  const sender = state.rtcTransceiver && state.rtcTransceiver.sender;
+  if (!sender || !sender.track) return;
+  try {
+    const replacing = sender.replaceTrack(null);
+    if (replacing && replacing.catch) replacing.catch(() => {});
+  } catch {}
+}
+
+async function attachMicToWebRTC(ws) {
+  const pc = state.rtcPeer;
+  const sender = state.rtcTransceiver && state.rtcTransceiver.sender;
+  const stream = state.micStream;
+  const track = stream && stream.getAudioTracks()[0];
+  if (!isCurrentSocket(ws) || !pc || !sender || !track || !state.rtcConnected) {
+    return;
+  }
+  if (state.rtcMicAttached && sender.track === track) return;
+
+  const generation = ++state.rtcMicGeneration;
+  state.rtcMicPending = true;
+  try {
+    await sender.replaceTrack(track);
+  } catch (err) {
+    state.rtcMicPending = false;
+    throw err;
+  }
+  if (
+    generation !== state.rtcMicGeneration ||
+    state.rtcPeer !== pc ||
+    state.micStream !== stream ||
+    !stream.getAudioTracks().includes(track) ||
+    !state.rtcConnected
+  ) {
+    state.rtcMicPending = false;
+    try { await sender.replaceTrack(null); } catch {}
+    return;
+  }
+  state.rtcMicPending = false;
+  state.rtcMicAttached = true;
+  try {
+    const parameters = sender.getParameters();
+    if (parameters.encodings && parameters.encodings.length) {
+      parameters.encodings[0].maxBitrate = opusSettings().micBitrate;
+      await sender.setParameters(parameters);
+    }
+  } catch (err) {
+    log('设置 WebRTC 麦克风码率失败，使用浏览器默认值：' + (err.message || err));
+  }
+  log('WebRTC 麦克风已挂接');
+}
+
+function closeWebRTC() {
+  setWebRTCFallbackTimer(null);
+  const pc = state.rtcPeer;
+  state.rtcConnected = false;
+  state.rtcDisabled = false;
+  detachMicFromWebRTC();
+  releaseWebRTCSpeakerRoute();
+  if (state.rtcAudio) {
+    state.rtcAudio.muted = true;
+    try { state.rtcAudio.pause(); } catch {}
+    state.rtcAudio.srcObject = null;
+    state.rtcAudio = null;
+  }
+  state.rtcPeer = null;
+  state.rtcTransceiver = null;
+  state.rtcRemoteStream = null;
+  if (!pc) return;
+  pc.onconnectionstatechange = null;
+  pc.ontrack = null;
+  pc.onicecandidateerror = null;
+  try {
+    pc.close();
+  } catch {}
 }
 
 function closeSpeakerDecoder() {
@@ -606,6 +994,7 @@ function ensureMicEncoder(ws) {
 }
 
 function sendMicrophoneFrame(ws, int16) {
+  if (state.rtcConnected && (state.rtcMicAttached || state.rtcMicPending)) return;
   if (state.codec.mic === 'opus' && state.opusSupport.mic) {
     if (ws.bufferedAmount > MAX_OPUS_WS_BUFFERED_BYTES) {
       state.micNextSeq = (state.micNextSeq + 1) >>> 0;
@@ -658,8 +1047,7 @@ function sendMicrophoneFrame(ws, int16) {
 
 function handleMicEncodedChunk(ws, binding, chunk) {
   if (state.micEncoderBinding !== binding || !isCurrentSocket(ws)) return;
-  const seq = binding.pendingSequences.get(chunk.timestamp);
-  binding.pendingSequences.delete(chunk.timestamp);
+  const seq = takePendingMicSequence(binding, chunk.timestamp);
   if (seq == null) return;
   if (chunk.duration != null && Math.abs(chunk.duration - opusFrameDurationUs()) > 1) {
     handleMicEncoderFailure(ws, binding, new Error('Opus 编码帧长不是 20 ms'));
@@ -702,6 +1090,39 @@ function handleMicEncodedChunk(ws, binding, chunk) {
     log('Opus 麦克风发送失败：' + err.message);
     ws.close();
   }
+}
+
+// WebCodecs 可能把微秒时间戳舍入到相邻整数；按精确键查找会静默丢失帧。
+// 在帧长四分之一以内选择最接近的待发送序列，并清理长时间未匹配的陈旧项。
+function takePendingMicSequence(binding, timestamp) {
+  const pending = binding.pendingSequences;
+  const exact = pending.get(timestamp);
+  if (exact != null) {
+    pending.delete(timestamp);
+    return exact;
+  }
+
+  const tolerance = Math.max(1000, Math.round(opusFrameDurationUs() / 4));
+  let matchedTimestamp = null;
+  let matchedDelta = Number.POSITIVE_INFINITY;
+  for (const [pendingTimestamp] of pending) {
+    const delta = Math.abs(pendingTimestamp - timestamp);
+    if (delta <= tolerance && delta < matchedDelta) {
+      matchedTimestamp = pendingTimestamp;
+      matchedDelta = delta;
+    }
+  }
+  if (matchedTimestamp != null) {
+    const seq = pending.get(matchedTimestamp);
+    pending.delete(matchedTimestamp);
+    return seq;
+  }
+
+  const maxAge = opusFrameDurationUs() * 100;
+  for (const pendingTimestamp of pending.keys()) {
+    if (timestamp - pendingTimestamp > maxAge) pending.delete(pendingTimestamp);
+  }
+  return null;
 }
 
 function handleMicEncoderFailure(ws, binding, err) {
@@ -784,7 +1205,7 @@ async function startSpeaker() {
       outputChannelCount: [state.config.channels],
       processorOptions: {
         channels: state.config.channels,
-        targetMs: 60,
+        targetMs: 40,
       },
     });
     node.port.onmessage = (event) => {
@@ -793,6 +1214,7 @@ async function startSpeaker() {
       if (msg.type === 'status') {
         state.buffered = msg.buffered;
         state.underruns = msg.underruns;
+        state.droppedAudio = msg.dropped || 0;
       }
     };
 
@@ -802,7 +1224,10 @@ async function startSpeaker() {
     analyser = ctx.createAnalyser();
     analyser.fftSize = 512;
 
-    node.connect(gain).connect(analyser).connect(ctx.destination);
+    gain.connect(analyser).connect(ctx.destination);
+    if (!(state.rtcConnected && state.rtcRemoteStream)) {
+      node.connect(gain);
+    }
   } catch (err) {
     if (node) {
       try { node.disconnect(); } catch {}
@@ -820,6 +1245,8 @@ async function startSpeaker() {
   state.gain = gain;
   state.analyser = analyser;
   state.speakerOn = true;
+  state.wssSpeakerConnected = !(state.rtcConnected && state.rtcRemoteStream);
+  if (isWebRTCMediaActive()) applyWebRTCSpeakerRoute();
 
   $('spkBtn').textContent = '停止播放';
   $('spkBtn').classList.add('is-active');
@@ -832,6 +1259,20 @@ async function startSpeaker() {
 }
 
 function stopSpeaker() {
+  if (state.rtcAudio) state.rtcAudio.muted = true;
+  if (state.rtcRemoteSource) {
+    try { state.rtcRemoteSource.disconnect(); } catch {}
+    state.rtcRemoteSource = null;
+  }
+  if (state.rtcRemoteAnalyser) {
+    try { state.rtcRemoteAnalyser.disconnect(); } catch {}
+    state.rtcRemoteAnalyser = null;
+  }
+  if (state.rtcMeterGain) {
+    try { state.rtcMeterGain.disconnect(); } catch {}
+    state.rtcMeterGain = null;
+  }
+  state.wssSpeakerConnected = false;
   if (state.speakerNode) {
     try {
       state.speakerNode.port.postMessage({ type: 'reset' });
@@ -950,6 +1391,9 @@ async function startMic() {
   state.micNode = node;
   state.micAnalyser = analyser;
   state.micOn = true;
+  attachMicToWebRTC(ws).catch((err) => {
+    log('WebRTC 麦克风挂接失败，继续使用 WSS：' + (err.message || err));
+  });
   state.keepAwake = true;
   $('keepAwake').checked = true;
   $('keepAwake').disabled = true;
@@ -967,6 +1411,7 @@ async function startMic() {
 }
 
 function stopMic() {
+  detachMicFromWebRTC();
   if (state.micEncoderBinding) closeMicEncoderBinding();
   if (state.micNode) {
     try {
@@ -1021,22 +1466,98 @@ function meterValue(analyser) {
   return Math.min(100, peak * 180);
 }
 
+async function refreshWebRTCStats() {
+  const pc = state.rtcPeer;
+  if (!pc || state.rtcStatsPending || !state.rtcConnected) return;
+  state.rtcStatsPending = true;
+  try {
+    const report = await pc.getStats();
+    if (state.rtcPeer !== pc) return;
+    let selectedPairId = null;
+    let recvPackets = 0;
+    let sentPackets = 0;
+    let packetsLost = 0;
+    let nackCount = 0;
+    let retransmittedPacketsSent = 0;
+    let concealedFrames = 0;
+    let jitterDelay = 0;
+    let jitterEmitted = 0;
+    const candidatePairs = new Map();
+    report.forEach((row) => {
+      if (row.type === 'transport' && row.selectedCandidatePairId) {
+        selectedPairId = row.selectedCandidatePairId;
+      } else if (row.type === 'candidate-pair') {
+        candidatePairs.set(row.id, row);
+      } else if (row.type === 'inbound-rtp' && row.kind === 'audio') {
+        recvPackets += row.packetsReceived || 0;
+        packetsLost += row.packetsLost || 0;
+        jitterDelay += row.jitterBufferDelay || 0;
+        jitterEmitted += row.jitterBufferEmittedCount || 0;
+        concealedFrames += (row.concealedSamples || 0) / (state.config.frameFrames * state.config.channels);
+      } else if (row.type === 'outbound-rtp' && row.kind === 'audio') {
+        sentPackets += row.packetsSent || 0;
+        nackCount += row.nackCount || 0;
+        retransmittedPacketsSent += row.retransmittedPacketsSent || 0;
+      }
+    });
+    const pair = selectedPairId ? candidatePairs.get(selectedPairId) : null;
+    state.rtcStats = {
+      recvPackets,
+      sentPackets,
+      packetsLost,
+      nackCount,
+      retransmittedPacketsSent,
+      concealedFrames: Math.round(concealedFrames),
+      bufferMs: jitterEmitted > 0 ? (jitterDelay / jitterEmitted) * 1000 : 0,
+      rttMs: pair && typeof pair.currentRoundTripTime === 'number'
+        ? pair.currentRoundTripTime * 1000
+        : null,
+    };
+    state.rtcStatsAt = performance.now();
+  } catch (err) {
+    log('读取 WebRTC 统计失败：' + (err.message || err));
+  } finally {
+    state.rtcStatsPending = false;
+  }
+}
+
 function startMeters() {
   if (state.meterRaf) return;
   const tick = () => {
-    if (state.analyser) $('spkMeter').style.width = meterValue(state.analyser) + '%';
+    const speakerAnalyser = state.rtcRemoteAnalyser || state.analyser;
+    if (speakerAnalyser) $('spkMeter').style.width = meterValue(speakerAnalyser) + '%';
     if (state.micAnalyser) $('micMeter').style.width = meterValue(state.micAnalyser) + '%';
 
-    const ms = Math.round(state.buffered / state.config.sampleRate * 1000);
-    $('sBuffered').textContent = state.speakerOn ? ms + ' ms' : '–';
-    $('sUnderrun').textContent = state.speakerOn ? String(state.underruns) : '–';
-    $('sRecv').textContent = String(state.recvFrames);
-    $('sSent').textContent = String(state.sentFrames);
-    $('sRtt').textContent = state.rtt == null ? '–' : Math.round(state.rtt) + ' ms';
-    const speakerCodec = codecLabel(state.codec.speaker);
-    const micCodec = codecLabel(state.codec.mic);
-    $('sCodec').textContent =
-      speakerCodec === micCodec ? speakerCodec : `${speakerCodec}/${micCodec}`;
+    if (state.rtcConnected) {
+      const now = performance.now();
+      if (!state.rtcStats || now - state.rtcStatsAt > 1000) refreshWebRTCStats();
+      const stats = state.rtcStats;
+      const bufferedMs = stats ? Math.round(stats.bufferMs) : 0;
+      $('sBuffered').textContent = state.speakerOn ? `${bufferedMs} ms` : '–';
+      $('sUnderrun').textContent = state.speakerOn
+        ? String(stats ? stats.concealedFrames : 0)
+        : '–';
+      $('sRecv').textContent = String(stats ? stats.recvPackets : 0);
+      $('sSent').textContent = String(stats ? stats.sentPackets : 0);
+      $('sRtt').textContent = stats && stats.rttMs != null
+        ? `${Math.round(stats.rttMs)} ms`
+        : '–';
+    } else {
+      const ms = Math.round(state.buffered / state.config.sampleRate * 1000);
+      $('sBuffered').textContent = state.speakerOn ? ms + ' ms' : '–';
+      $('sUnderrun').textContent = state.speakerOn ? String(state.underruns) : '–';
+      $('sRecv').textContent = String(state.recvFrames);
+      $('sSent').textContent = String(state.sentFrames);
+      $('sRtt').textContent = state.rtt == null ? '–' : Math.round(state.rtt) + ' ms';
+    }
+    if (state.rtcConnected) {
+      $('sCodec').textContent = 'WebRTC/Opus';
+    } else {
+      const speakerCodec = codecLabel(state.codec.speaker);
+      const micCodec = codecLabel(state.codec.mic);
+      $('sCodec').textContent =
+        speakerCodec === micCodec ? speakerCodec : `${speakerCodec}/${micCodec}`;
+    }
 
     state.meterRaf = requestAnimationFrame(tick);
   };
@@ -1303,6 +1824,7 @@ $('vol').addEventListener('input', (event) => {
   $('volVal').textContent = String(v);
   $('volRing').style.background = `conic-gradient(var(--accent) ${v}%, var(--line) ${v}% 100%)`;
   if (state.gain) state.gain.gain.value = v / 100;
+  if (state.rtcAudio) state.rtcAudio.volume = v / 100;
 });
 
 $('keepAwake').addEventListener('change', (event) => {
@@ -1323,6 +1845,11 @@ registerServiceWorker();
 setupInstallPrompt();
 
 $('volRing').style.background = `conic-gradient(var(--accent) ${$('vol').value}%, var(--line) ${$('vol').value}% 100%)`;
+
+const partyToken = resolveToken();
+if (partyToken) {
+  $('partyLink').href = `/party?token=${encodeURIComponent(partyToken)}`;
+}
 
 if (resolveToken() && new URLSearchParams(location.search).has('source')) {
   log('从主屏幕启动，自动连接');

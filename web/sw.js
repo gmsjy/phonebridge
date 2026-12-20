@@ -7,12 +7,15 @@
 // * /api/status、/ws：一律不缓存。状态接口必须拿实时数据，
 //   WebSocket 握手更不能被缓存拦截。
 
-const CACHE = 'phone-audio-v6';
+const CACHE = 'phone-audio-v9';
 
 const SHELL = [
   '/',
   '/static/app.js',
   '/static/worklet.js',
+  '/static/party-sync.js',
+  '/static/party.js',
+  '/static/party-worklet.js',
   '/manifest.json',
   '/static/icons/icon-192.png',
   '/static/icons/icon-512.png',
@@ -20,7 +23,7 @@ const SHELL = [
 ];
 
 // 这些路径永远走网络，不碰缓存
-const NEVER_CACHE = ['/api/', '/ws'];
+const NEVER_CACHE = ['/api/', '/ws', '/party'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

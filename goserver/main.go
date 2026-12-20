@@ -33,6 +33,7 @@ func main() {
 	listDevices := flag.Bool("list-devices", false, "列出可用音频设备")
 	tokenFlag := flag.String("token", "", "固定配对令牌")
 	dataDirFlag := flag.String("data-dir", "", "数据目录（certs/recordings）")
+	advertiseIPFlag := flag.String("advertise-ip", "", "对外公布的 IPv4（例如 USB 网络共享地址）")
 	flag.Parse()
 
 	log.SetFlags(log.Ltime)
@@ -48,12 +49,21 @@ func main() {
 		log.Fatalf("不支持的音频编码：%s", *codecMode)
 	}
 	*codecMode = normalizeCodecMode(codecModeValue)
+	advertiseIP := strings.TrimSpace(*advertiseIPFlag)
+	if advertiseIP != "" {
+		ip4 := net.ParseIP(advertiseIP).To4()
+		if ip4 == nil || ip4.IsLoopback() || ip4.IsUnspecified() {
+			log.Fatalf("无效的对外地址：%s", *advertiseIPFlag)
+		}
+		advertiseIP = ip4.String()
+	}
 
 	dataDir := resolveDataDir(*dataDirFlag)
 	certsDir := filepath.Join(dataDir, "certs")
 	recordDir := filepath.Join(dataDir, "recordings")
-	ip := primaryLANIP()
-	certPath, keyPath, err := ensureCert(certsDir, ip)
+	addresses := networkAddresses(advertiseIP)
+	ip := addresses[0].IP
+	certMgr, err := newCertManager(certsDir, ip)
 	if err != nil {
 		log.Fatalf("准备 HTTPS 证书失败：%v", err)
 	}
@@ -75,16 +85,13 @@ func main() {
 		denoiser = NewDenoiser(*denoiseStrength)
 	}
 	bridge := NewBridgeWithCodec(token, recordDir, !*noRecord, *speaker, virtualName, denoiser, *codecMode)
-	mux := newMux(bridge, *port)
+	bridge.advertiseIP = advertiseIP
+	mux := newMux(bridge, *port, advertiseIP, certMgr)
 
-	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
-	if err != nil {
-		log.Fatalf("加载 HTTPS 证书失败：%v", err)
-	}
 	tlsConfig := &tls.Config{
-		MinVersion:   tls.VersionTLS12,
-		NextProtos:   []string{"http/1.1"},
-		Certificates: []tls.Certificate{cert},
+		MinVersion:     tls.VersionTLS12,
+		NextProtos:     []string{"http/1.1"},
+		GetCertificate: certMgr.GetCertificate,
 	}
 	server := &http.Server{
 		Addr:              net.JoinHostPort(*host, strconv.Itoa(*port)),
@@ -96,8 +103,7 @@ func main() {
 		IdleTimeout:       120 * time.Second,
 	}
 
-	urlHost := net.JoinHostPort(ip, strconv.Itoa(*port))
-	shareURL := fmt.Sprintf("https://%s/?token=%s", urlHost, url.QueryEscape(token))
+	shareURL := ""
 	virtualLabel := virtualName
 	if virtualLabel == "" {
 		virtualLabel = "未检测到 → 手机麦克风只录音"
@@ -111,8 +117,21 @@ func main() {
 	fmt.Println("  手机当电脑的扬声器和麦克风 · Go 版")
 	fmt.Println(strings.Repeat("=", 62))
 	fmt.Printf("  电脑浏览器打开二维码页并用手机扫码：\n    https://localhost:%d/setup\n\n", *port)
-	fmt.Printf("  或直接把下面地址发给手机：\n    %s\n\n", shareURL)
+	fmt.Println("  可用连接地址（USB 网络共享优先；也可在 /setup 页面切换）：")
+	for _, addr := range addresses {
+		u := fmt.Sprintf("https://%s/?token=%s", net.JoinHostPort(addr.IP, strconv.Itoa(*port)), url.QueryEscape(token))
+		if shareURL == "" {
+			shareURL = u
+		}
+		mark := ""
+		if addr.Preferred {
+			mark = "  [推荐]"
+		}
+		fmt.Printf("    [%s] %s%s\n", networkKindLabel(addr.Kind), u, mark)
+	}
+	fmt.Println()
 	fmt.Printf("  本机测试：https://localhost:%d/?token=%s\n", *port, token)
+	fmt.Printf("  Party Mode（电脑控制端）：https://localhost:%d/party?token=%s\n", *port, token)
 	fmt.Printf("  令牌：%s\n", token)
 	fmt.Printf("  数据目录：%s\n", dataDir)
 	fmt.Printf("  虚拟声卡：%s\n", virtualLabel)
@@ -134,9 +153,13 @@ func main() {
 		fmt.Print(qr.ToString(false))
 	}
 
+	certCtx, stopCertWatch := context.WithCancel(context.Background())
+	defer stopCertWatch()
+	go certMgr.watch(certCtx, 5*time.Second)
+
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- server.ListenAndServeTLS(certPath, keyPath)
+		errCh <- server.ListenAndServeTLS("", "")
 	}()
 
 	sigCh := make(chan os.Signal, 1)

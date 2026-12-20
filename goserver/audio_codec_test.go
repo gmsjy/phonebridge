@@ -192,6 +192,39 @@ func TestOpusMicSequenceGapUsesBoundedPLC(t *testing.T) {
 	}
 }
 
+func TestOpusObservedSilenceDoesNotCreatePLC(t *testing.T) {
+	encoder, err := newOpusEncoder(micChannels, opusMicBitrate, opus.ApplicationVoIP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	packet := make([]byte, opusEncodeBufferBytes)
+	n, err := encoder.Encode(testTonePCM(micChannels, 220), packet)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	session := newCodecSession()
+	session.mic = codecOpus
+	decoder, err := opus.NewDecoderWithOutput(sampleRate, micChannels)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.micDecoder = &decoder
+	if _, _, err := session.decodeMicOpusPacket(1, packet[:n]); err != nil {
+		t.Fatal(err)
+	}
+
+	// DTX 的空 RTP 包只推进时间线，后续有效包不应触发丢包隐藏。
+	session.observeMicSequence(5)
+	frames, stats, err := session.decodeMicOpusPacket(6, packet[:n])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(frames) != 1 || stats.gaps != 0 || stats.plcFrames != 0 {
+		t.Fatalf("frames=%d stats=%+v, want one packet and no PLC", len(frames), stats)
+	}
+}
+
 func TestOpusSpeakerEncodeFailureFallsBackToPCM(t *testing.T) {
 	session := newCodecSession()
 	session.negotiate(codecOpus, codecOpus, true)

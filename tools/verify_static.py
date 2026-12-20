@@ -12,7 +12,14 @@ async def main() -> None:
     context.verify_mode = ssl.CERT_NONE
     connector = aiohttp.TCPConnector(ssl=context)
     async with aiohttp.ClientSession(connector=connector) as session:
-        for path, needle in (("/", "mediaBtn"), ("/static/app.js", "media-control")):
+        checks = (
+            ("/", "mediaBtn"),
+            ("/static/app.js", "media-control"),
+            ("/party", "partyJoin"),
+            ("/static/party.js", "party-state"),
+            ("/static/party-worklet.js", "party-playback"),
+        )
+        for path, needle in checks:
             async with session.get(f"https://127.0.0.1:8443{path}") as response:
                 text = await response.text()
                 print(path, "status", response.status, needle, text.count(needle))
