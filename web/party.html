@@ -117,7 +117,7 @@
         <div class="mark">P</div>
         <div>
           <div class="title">Party Mode</div>
-          <div class="subtitle">多设备统一时间线 · 单声道下行</div>
+          <div class="subtitle">多设备同步播放 · 仅下行，无麦克风</div>
         </div>
       </div>
       <a class="back" href="/">主页面</a>
@@ -125,7 +125,7 @@
 
     <section class="card">
       <div class="card-title">加入播放组</div>
-      <div class="hint">每台设备选择自己的声道。服务端按锚点时间扇出，不要求数据同时到达。</div>
+      <div class="hint">每台设备选择自己的声道。服务端按锚点时间扇出，不要求数据同时到达；加入 Party 后会退出单机模式。</div>
       <div class="form-grid">
         <div>
           <label for="partyDeviceId">设备 ID</label>
@@ -191,6 +191,7 @@
   </main>
 
   <script src="/static/party-sync.js"></script>
+  <script src="/static/mode-lock.js"></script>
   <script src="/static/party.js"></script>
 </body>
 </html>

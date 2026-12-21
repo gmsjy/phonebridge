@@ -50,6 +50,14 @@
   let scheduledPCMFrames = 0;
   const clock = new sync.ClockEstimator(18, 30000);
 
+  if (window.PhoneBridgeMode) {
+    window.PhoneBridgeMode.onClaim((claim) => {
+      if (claim.mode !== 'single' || !joined) return;
+      leave();
+      setMessage('已切换到单机模式，Party 已退出。');
+    });
+  }
+
   function readToken() {
     const fromUrl = new URLSearchParams(location.search).get('token');
     if (fromUrl) return fromUrl;
@@ -504,6 +512,7 @@
       setMessage('正在校准时钟，随后按统一时间线播放。');
       elements.channel.disabled = true;
       elements.deviceId.disabled = true;
+      if (window.PhoneBridgeMode) window.PhoneBridgeMode.claim('party');
       startClockPings();
     };
     socket.onmessage = handleSocketMessage;

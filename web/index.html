@@ -82,7 +82,7 @@
     .header-dot.warn { background: var(--warn); }
     .header-dot.bad { background: var(--bad); }
     .install-strip {
-      margin-bottom: 14px; padding: 14px 16px;
+      margin: 14px 0 0; padding: 14px 16px;
       border: 1px solid var(--line); border-radius: var(--radius-lg);
       background: linear-gradient(135deg, rgba(52, 211, 153, .1), rgba(52, 211, 153, .02));
       display: flex; align-items: center; justify-content: space-between; gap: 12px;
@@ -140,6 +140,14 @@
       color: var(--accent); background: rgba(110, 231, 183, .08);
       font-size: 13px; font-weight: 650;
     }
+    .pair-help {
+      margin-top: 12px; padding: 12px 13px;
+      border: 1px solid rgba(251, 191, 36, .28); border-radius: 14px;
+      background: rgba(251, 191, 36, .08); color: var(--dim);
+      font-size: 12px; line-height: 1.55;
+    }
+    .pair-help-title { color: var(--warn); font-weight: 700; margin-bottom: 4px; }
+    .pair-help code { color: var(--text); }
     .features { display: grid; grid-template-columns: 1fr; gap: 14px; }
     .feature-card {
       border: 1px solid var(--line); border-radius: var(--radius-xl);
@@ -163,6 +171,7 @@
     }
     .level { height: 5px; border-radius: 99px; background: rgba(155, 179, 170, .14); overflow: hidden; margin-top: 14px; }
     .level > i { display: block; height: 100%; width: 0; border-radius: inherit; background: linear-gradient(90deg, var(--accent-2), var(--accent)); transition: width .08s linear; }
+    .feature-note { color: var(--muted); font-size: 11px; margin-top: 10px; line-height: 1.5; }
     .volume-row { display: flex; align-items: center; gap: 14px; margin-top: 16px; }
     .volume-ring {
       --v: 80;
@@ -197,7 +206,15 @@
       border: 1px solid var(--line); border-radius: var(--radius-lg);
       background: rgba(9, 24, 20, .62); padding: 15px 16px;
     }
-    .status-head { display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 650; }
+    .status-summary {
+      display: flex; align-items: center; gap: 8px;
+      list-style: none; cursor: pointer;
+      font-size: 13px; font-weight: 650;
+    }
+    .status-summary::-webkit-details-marker { display: none; }
+    .status-summary #sServer { margin-left: auto; }
+    .status-summary::after { content: "展开"; color: var(--muted); font-size: 11px; }
+    .status-card[open] .status-summary::after { content: "收起"; }
     .status-badge { color: var(--dim); font-size: 12px; font-weight: 500; }
     .status-grid {
       display: grid; grid-template-columns: repeat(3, 1fr);
@@ -206,7 +223,8 @@
     .metric { padding: 10px; border-radius: 13px; background: rgba(20, 41, 35, .7); }
     .metric dt { color: var(--muted); font-size: 10px; letter-spacing: .04em; }
     .metric dd { margin: 4px 0 0; font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; }
-    .hint { color: var(--muted); font-size: 11px; margin-top: 12px; line-height: 1.55; }
+    .page-hint { color: var(--dim); font-size: 12px; margin: 14px 4px 12px; min-height: 18px; line-height: 1.55; }
+    .status-card .hint { color: var(--muted); font-size: 11px; margin-top: 12px; line-height: 1.55; }
     .hidden { display: none !important; }
     #keepAliveAudio { display: none; }
     @media (min-width: 520px) {
@@ -240,14 +258,6 @@
     <div class="header-status" aria-label="连接状态"><span class="header-dot" id="headerDot"></span></div>
   </header>
 
-  <div class="install-strip hidden" id="installBar">
-    <div class="install-copy">
-      <div class="install-title">装到主屏幕</div>
-      <div class="install-text" id="installText">下次打开更方便，部分系统可锁屏播放。</div>
-    </div>
-    <button class="install-btn" id="installBtn">安装</button>
-  </div>
-
   <section class="connect-card">
     <div class="connect-row">
       <div>
@@ -257,11 +267,15 @@
       </div>
     </div>
     <button class="connect-btn" id="connectBtn">连接电脑</button>
+    <div class="pair-help hidden" id="pairHelp">
+      <div class="pair-help-title">重新配对</div>
+      在电脑上打开二维码页（通常是 <code>https://localhost:8443/setup</code>），用手机扫描后重新打开完整地址，配对令牌会自动记住。
+    </div>
     <a class="party-entry" id="partyLink" href="/party">Party Mode · 多设备同步播放</a>
     <div class="media-row">
       <div class="media-copy">
-        <div class="media-title">电脑媒体</div>
-        <div class="media-hint" id="mediaHint">控制电脑正在播放的音乐或视频</div>
+        <div class="media-title">电脑媒体键</div>
+        <div class="media-hint" id="mediaHint">向电脑发送播放/暂停键（尽力而为）</div>
       </div>
       <button class="media-btn" id="mediaBtn" disabled>播放 / 暂停</button>
     </div>
@@ -303,11 +317,25 @@
       </div>
       <button class="feature-btn" id="micBtn" disabled>开始说话</button>
       <div class="level"><i id="micMeter"></i></div>
+      <div class="feature-note">浏览器限制：说话时需保持页面在前台并亮屏。</div>
     </section>
   </main>
 
-  <section class="status-card">
-    <div class="status-head"><span>运行状态</span><span class="status-badge" id="sServer">–</span></div>
+  <div class="install-strip hidden" id="installBar">
+    <div class="install-copy">
+      <div class="install-title">装到主屏幕</div>
+      <div class="install-text" id="installText">下次打开更方便，部分系统可锁屏播放。</div>
+    </div>
+    <button class="install-btn" id="installBtn">安装</button>
+  </div>
+
+  <div class="page-hint" id="hint">手机和电脑需在同一局域网；使用麦克风时请保持页面在前台并亮屏。</div>
+
+  <details class="status-card">
+    <summary class="status-summary">
+      <span>运行状态与诊断</span>
+      <span class="status-badge" id="sServer">–</span>
+    </summary>
     <dl class="status-grid">
       <div class="metric"><dt>缓冲</dt><dd id="sBuffered">–</dd></div>
       <div class="metric"><dt>延迟</dt><dd id="sRtt">–</dd></div>
@@ -317,9 +345,10 @@
       <div class="metric"><dt>编码</dt><dd id="sCodec" title="电脑→手机 / 手机→电脑">PCM</dd></div>
       <div class="metric"><dt>落点</dt><dd id="sSink">–</dd></div>
     </dl>
-    <div class="hint" id="hint">手机和电脑需在同一局域网；使用麦克风时请保持屏幕常亮。</div>
-  </section>
+    <div class="hint" id="serverDetail">等待连接状态…</div>
+  </details>
 
+  <script src="/static/mode-lock.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

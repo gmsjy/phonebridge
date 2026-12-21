@@ -67,6 +67,9 @@ const state = {
   rtcStats: null,
   rtcStatsAt: 0,
   rtcStatsPending: false,
+  manualDisconnect: false,
+  disconnectMessage: '',
+  pairingRequired: false,
 };
 
 const TOKEN_KEY = 'bridge-token';
@@ -79,6 +82,16 @@ const OPUS_HEADER_BYTES = 5;
 const WEBRTC_JITTER_TARGET_MS = 20;
 const WEBRTC_GATHER_TIMEOUT_MS = 2500;
 const WEBRTC_DISCONNECT_GRACE_MS = 4500;
+const DEFAULT_HINT = '手机和电脑需在同一局域网；使用麦克风时请保持页面在前台并亮屏。';
+const MEDIA_HINT = '向电脑发送播放/暂停键（尽力而为）';
+
+if (window.PhoneBridgeMode) {
+  window.PhoneBridgeMode.onClaim((claim) => {
+    if (claim.mode === 'party' && (state.ws || state.speakerOn || state.micOn)) {
+      disconnect('已切换到 Party 模式，单机音频已停止。');
+    }
+  });
+}
 
 // 令牌获取顺序：URL 参数 > localStorage（主屏幕启动时 URL 没参数）
 // URL 里的令牌在 WebSocket 握手成功后才写入 localStorage，避免错误令牌覆盖已配对令牌。
@@ -98,6 +111,36 @@ function setDot(el, cls) {
 
 function log(msg) {
   console.log('[bridge]', msg);
+}
+
+function setHint(text) {
+  $('hint').textContent = text || DEFAULT_HINT;
+}
+
+function setPairingHelp(visible) {
+  $('pairHelp').classList.toggle('hidden', !visible);
+}
+
+function resetFeatureUI() {
+  $('spkBtn').textContent = '开始播放';
+  $('spkBtn').classList.remove('is-active');
+  $('spkState').textContent = '待机';
+  $('spkDot').className = 'feature-dot';
+  $('spkMeter').style.width = '0%';
+  $('micBtn').textContent = '开始说话';
+  $('micBtn').classList.remove('is-active');
+  $('micState').textContent = '待机';
+  $('micDot').className = 'feature-dot';
+  $('micMeter').style.width = '0%';
+  $('mediaHint').textContent = MEDIA_HINT;
+  $('mediaBtn').disabled = true;
+}
+
+function showPairingRequired(title = '尚未配对') {
+  state.pairingRequired = true;
+  setPairingHelp(true);
+  setConnectionUI(title, 'bad', '查看配对方法', false);
+  setHint('先在电脑上打开二维码页，用手机扫描完整地址完成配对。');
 }
 
 function isCurrentSocket(ws) {
@@ -129,12 +172,14 @@ function setConnectionUI(text, cls, buttonText, disabled = false) {
 
 async function connect(manual = false) {
   if (manual) state.reconnectAttempt = 0;
+  state.manualDisconnect = false;
   const token = resolveToken();
   if (!token) {
-    setConnectionUI('缺少令牌', 'bad', '重新连接', false);
-    $('hint').textContent = '请用电脑端打印的完整地址（含 ?token=）打开一次。';
+    showPairingRequired('缺少令牌');
     return;
   }
+  state.pairingRequired = false;
+  setPairingHelp(false);
 
   cancelReconnect();
   if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) {
@@ -172,9 +217,11 @@ async function connect(manual = false) {
     try {
       localStorage.setItem(TOKEN_KEY, token);
     } catch {}
-    setConnectionUI('已连接', 'on', '已连接', false);
+    setConnectionUI('已连接', 'on', '断开连接', false);
+    setHint(DEFAULT_HINT);
     startPing();
     acquireWakeLock();
+    if (window.PhoneBridgeMode) window.PhoneBridgeMode.claim('single');
   };
 
   ws.onmessage = (event) => {
@@ -218,7 +265,9 @@ async function connect(manual = false) {
         if (msg.ok === false && msg.message === '媒体控制执行中') {
           $('mediaHint').textContent = '正在发送…';
         } else {
-          $('mediaHint').textContent = msg.ok ? '已发送播放 / 暂停指令' : (msg.message || '指令失败');
+          $('mediaHint').textContent = msg.ok
+            ? '已发送按键；电脑是否响应取决于当前播放器'
+            : (msg.message || '指令失败');
         }
       }
       return;
@@ -247,6 +296,10 @@ async function connect(manual = false) {
 
   ws.onclose = async () => {
     if (state.ws !== ws) return;
+    const manual = state.manualDisconnect;
+    const manualMessage = state.disconnectMessage;
+    state.manualDisconnect = false;
+    state.disconnectMessage = '';
     stopPing();
     state.ws = null;
     state.lastMessageAt = 0;
@@ -257,13 +310,29 @@ async function connect(manual = false) {
     closeWebRTC();
     resetCodecState();
     teardownAudio();
+    resetFeatureUI();
+    if (manual) {
+      state.pairingRequired = false;
+      setPairingHelp(false);
+      setConnectionUI('未连接', '', '连接电脑', false);
+      setHint(manualMessage);
+      return;
+    }
     const diagnosis = await diagnoseClose();
     if (state.ws) return;
-    setConnectionUI(diagnosis.reason, diagnosis.fatal ? 'bad' : 'warn', '重新连接', false);
     if (diagnosis.fatal) {
-      $('hint').textContent = diagnosis.reason;
+      state.pairingRequired = true;
+      setPairingHelp(true);
+      setConnectionUI(diagnosis.reason, 'bad', '查看配对方法', false);
+      setHint(diagnosis.reason);
     } else {
-      scheduleReconnect();
+      state.pairingRequired = false;
+      setPairingHelp(false);
+      setConnectionUI(diagnosis.reason, 'warn', '重新连接', false);
+      setHint(diagnosis.reason === '已有其他手机连接'
+        ? '请先断开另一台手机，页面会自动重试。'
+        : DEFAULT_HINT);
+      scheduleReconnect(diagnosis.reason);
     }
   };
 
@@ -273,6 +342,37 @@ async function connect(manual = false) {
   };
 }
 
+function disconnect(message = '') {
+  cancelReconnect();
+  stopPing();
+  const ws = state.ws;
+  state.disconnectMessage = message;
+  if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+    state.ws = null;
+    closeWebRTC();
+    resetCodecState();
+    teardownAudio();
+    resetFeatureUI();
+    state.manualDisconnect = false;
+    setConnectionUI('未连接', '', '连接电脑', false);
+    setHint(message);
+    return;
+  }
+  state.manualDisconnect = true;
+  try {
+    ws.close(1000, 'client-disconnect');
+  } catch {
+    state.manualDisconnect = false;
+    state.ws = null;
+    closeWebRTC();
+    resetCodecState();
+    teardownAudio();
+    resetFeatureUI();
+    setConnectionUI('未连接', '', '连接电脑', false);
+    setHint(message);
+  }
+}
+
 function cancelReconnect() {
   if (state.reconnectTimer) {
     clearTimeout(state.reconnectTimer);
@@ -280,7 +380,7 @@ function cancelReconnect() {
   }
 }
 
-function scheduleReconnect() {
+function scheduleReconnect(reason = '连接已断开') {
   if (state.reconnectTimer || !resolveToken()) return;
   const delay = Math.min(30000, 1000 * 2 ** Math.min(state.reconnectAttempt, 4));
   state.reconnectAttempt++;
@@ -291,7 +391,7 @@ function scheduleReconnect() {
   const seconds = Math.round(delay / 1000);
   $('connectBtn').disabled = false;
   $('connectBtn').textContent = `重连中 ${seconds}s`;
-  $('connText').textContent = `连接已断开，${seconds} 秒后重试`;
+  $('connText').textContent = `${reason}，${seconds} 秒后重试`;
   $('headerDot').className = 'header-dot warn';
   setDot($('connDot'), 'warn');
 }
@@ -1583,20 +1683,23 @@ async function refreshServerStatus() {
     });
     if (res.status === 403) {
       $('sServer').textContent = '令牌无效';
+      $('serverDetail').textContent = '配对令牌无效，请重新扫码配对。';
+      if (!state.ws) showPairingRequired('令牌无效');
       return;
     }
     const data = await res.json();
     $('sServer').textContent = data.connected ? '电脑在线' : '等待连接';
     $('sSink').textContent = data.micSink ? (data.micSink.includes('虚拟声卡') ? '虚拟声卡' : '录音文件') : '–';
     if (data.captureError) {
-      $('hint').textContent = '电脑端采集出错：' + data.captureError;
+      $('serverDetail').textContent = '电脑端采集出错：' + data.captureError;
     } else if (data.micSinkError) {
-      $('hint').textContent = '电脑端麦克风落点：' + data.micSinkError;
+      $('serverDetail').textContent = '电脑端麦克风落点：' + data.micSinkError;
     } else {
-      $('hint').textContent = '手机麦克风落点：' + (data.micSink || '–');
+      $('serverDetail').textContent = '手机麦克风落点：' + (data.micSink || '–');
     }
   } catch {
     $('sServer').textContent = '–';
+    $('serverDetail').textContent = '状态读取失败';
   } finally {
     state.statusRefreshing = false;
   }
@@ -1773,7 +1876,18 @@ window.addEventListener('online', () => {
 
 // ---------- 事件绑定 ----------
 
-$('connectBtn').addEventListener('click', () => connect(true));
+$('connectBtn').addEventListener('click', () => {
+  if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+    disconnect();
+    return;
+  }
+  if (state.pairingRequired) {
+    setPairingHelp(true);
+    $('pairHelp').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    return;
+  }
+  connect(true);
+});
 
 $('spkBtn').addEventListener('click', async () => {
   $('spkBtn').disabled = true;
@@ -1851,7 +1965,15 @@ if (partyToken) {
   $('partyLink').href = `/party?token=${encodeURIComponent(partyToken)}`;
 }
 
-if (resolveToken() && new URLSearchParams(location.search).has('source')) {
-  log('从主屏幕启动，自动连接');
-  connect();
+const initialToken = resolveToken();
+const launchedFromApp = new URLSearchParams(location.search).has('source');
+if (initialToken) {
+  setConnectionUI('已配对，未连接', '', '连接电脑', false);
+  setHint('已保存配对信息，点击连接电脑。');
+  if (launchedFromApp) {
+    log('从主屏幕启动，自动连接');
+    connect();
+  }
+} else {
+  showPairingRequired();
 }
