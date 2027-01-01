@@ -89,7 +89,7 @@ WebRTC 主路径使用 RTP 承载 Opus，每个 RTP 包对应一帧 20 ms 音频
 
 WebRTC 主路径参数：
 
-- 电脑 → 手机：48 kHz 立体声 Opus，20 ms 帧，固定目标 96 kbps，编码复杂度 5，关闭 VBR。
+- 电脑 → 手机：48 kHz 立体声 Opus，20 ms 帧，目标 96 kbps，编码复杂度 5，开启受限 VBR（`WithConstrainedVBR(true)`，兼顾音乐瞬态与码率峰值约束）。
 - 手机 → 电脑：浏览器 WebRTC Opus，约束最大 48 kbps，进入服务端后解码为 48 kHz 单声道 PCM，再交给电脑端降噪。
 - 网络定位：仅面向同一局域网，不配置 STUN/TURN；ICE 只收集本机 UDP 候选地址，端口范围固定为 `50000-50100`。
 - 抗丢包：协商 NACK 与 RTX；电脑到手机由浏览器 NetEq 处理抖动、重排和隐藏；手机到电脑由 Pion 接收后进入 40 ms 重排缓冲，再由电脑端做最多 3 帧 PLC。
@@ -110,9 +110,9 @@ Opus 模式把目标带宽降到约 12 kB/s 和 6 kB/s，适合 Wi-Fi 质量较�
 - **手机端原生编解码**：WebRTC 路径使用浏览器内建 Opus/NetEq；WSS 回退路径使用 WebCodecs 裸 Opus，不引入额外 WASM 文件。若浏览器只提供 Ogg 容器、帧长不是 20 ms 或运行时报错，则立即降级为 PCM。
 - **双向独立协商**：`config` 声明服务端能力，手机发送 `negotiate`，服务端返回 `negotiated`。声明的能力只有经过实际配置检查后才启用，避免“声称支持但播放/采集不可用”。
 - **NACK 重传实际生效**：Pion 默认只为视频声明 NACK，因此服务端为音频显式注册 NACK feedback，浏览器在 Opus rtpmap 后补充 `a=rtcp-fb:<pt> nack`。实测 10% 丢包时浏览器和 Pion 都会发出 NACK，并产生 RTP 重传。
-- **短重排与 PLC**：手机麦克风 RTP 进入 40 ms、最多 32 包的重排缓冲，短暂乱序不会立即触发 PLC；超出重排时限仍缺失的连续包最多做 3 帧 Opus PLC，更大缺口重置解码状态，避免合成音频无限累积。RTP 序列号按 16 位回绕处理。
+- **短重排、FEC 优先与 PLC**：手机麦克风 RTP 进入 40 ms、最多 32 包的重排缓冲，短暂乱序不会立即触发 PLC；超出重排时限仍缺失的连续包最多补 3 帧，其中紧邻到达包的最后 1 帧先调用 `DecodeFEC` 尝试恢复，若失败（或更早的缺口帧）使用 `DecodePLC`。`DecodeFEC` 在无 LBRR 时内部按 PLC 隐藏处理且只前进一次状态，不会重复隐藏；更大缺口重置解码状态。统计接口同时提供 `opusFECFrames` 与 `opusPLCFrames`。
 - **NetEq 与静音区分**：电脑到手机方向由浏览器 NetEq 负责抖动缓冲、丢包隐藏和播放节奏；浏览器发出的 WebRTC 空载荷 RTP（静音/DTX）只推进序列号，不触发 PLC。
-- **FEC 声明不等于已验证开启**：SDP 保留 `useinbandfec=1`，但当前 Pion 编码器未验证开启 Opus in-band FEC；本次实测确认生效的是 NACK、重传、NetEq、40 ms 重排和 PLC。
+- **下行 CELT 无带内 FEC，改由 `SetLossRate` 抗丢包**：电脑端 Pion `Encode` 只产出 CELT-only 包，而 Opus 带内 FEC（LBRR）只存在于 SILK 帧中，因此下行 SDP 的 `useinbandfec=1` 实际不会携带 FEC；上行（浏览器 → 电脑）语音走 SILK，仍可能携带 LBRR 并被电脑端 `DecodeFEC` 恢复。下行可通过 `--opus-loss-rate` 设置 CELT 预期丢包率（默认 0 不额外折损正常音质）提升抗丢包健壮性，同时保留 NACK、重传和 NetEq。
 - **自动回退**：WebRTC 初始化失败、ICE 失败、连接断开超过 3 秒或发送失败时，服务端和浏览器自动切回 WSS PCM/Opus，不要求用户刷新页面。
 - **降噪位置不变，但输入形态有取舍**：降噪仍在电脑端 `MicSink` 执行。但手机端启用 Opus 后，电脑看到的是“Opus 解码后的 PCM”，不是原始麦克风 PCM；若优先追求最高保真或最纯粹的降噪输入，可使用 `--codec pcm`。
 
@@ -301,6 +301,8 @@ recordings/phone-mic-YYYYMMDD-HHMMSS.wav
   -> 噪声谱估计
   -> 谱 Wiener 增益与频率/时间平滑
   -> 重叠相加
+  -> 后置 AGC（包络增益归一，低于底噪门限时冻结增益防呼吸效应）
+  -> 软限幅（峰值高于 0.85 渐近压缩，避免硬削波）
   -> WAV 录音 / 虚拟声卡
 ```
 
@@ -309,6 +311,8 @@ recordings/phone-mic-YYYYMMDD-HHMMSS.wav
 - 默认开启，默认强度 `0.75`。
 - `--denoise-strength 0.75` 可调整强度，范围为 `0` 到 `1`。
 - `--no-denoise` 完全关闭降噪。
+- 后置 AGC 与软限幅默认开启（`--no-agc` 关闭），放在降噪之后以免抬高底噪干扰噪声学习。
+- 手机页“手机端智能降噪”开关（默认关闭，持久化保存）：开启后 `getUserMedia` 启用 `noiseSuppression`（重启当前麦克风音轨生效，WebRTC 会随之 `replaceTrack`），并通过 `mic-dsp` 消息把电脑端降噪强度上限降到 `0.25`；关闭开关或手机断连后自动恢复为 `--denoise-strength` 设定值，避免双重降噪把人声削薄。`echoCancellation` 与 `autoGainControl` 保持关闭。
 - 只处理手机麦克风方向，不影响电脑声音回传手机。
 - 算法使用纯 Go 实现，不需要 CGO 或外部模型文件。
 - 算法本身约增加 10.7 ms 延迟。
@@ -343,6 +347,8 @@ recordings/phone-mic-YYYYMMDD-HHMMSS.wav
 | `--no-record` | `false` | 不把手机麦克风保存为 WAV |
 | `--no-denoise` | `false` | 关闭电脑端人声降噪 |
 | `--denoise-strength` | `0.75` | 降噪强度，范围 `0..1` |
+| `--no-agc` | `false` | 关闭麦克风后置 AGC 与软限幅 |
+| `--opus-loss-rate` | `0` | 扬声器 Opus CELT 预期丢包率（`0..100`），0 表示不设置 |
 | `--codec` | `auto` | `auto`：优先 WebRTC/UDP Opus，失败回退 WSS Opus/PCM；`pcm`：完全关闭 Opus 和 WebRTC |
 | `--data-dir` | exe 所在目录 | 证书、令牌和录音的根目录 |
 | `--token` | 自动生成 | 使用固定配对令牌 |
@@ -395,6 +401,8 @@ recordings/phone-mic-YYYYMMDD-HHMMSS.wav
 | 手机 → 服务端 | 文本 | `ping` |
 | 服务端 → 手机 | 文本 | `pong` |
 | 手机 → 服务端 | 文本 | `media-control` / `toggle` |
+| 手机 → 服务端 | 文本 | `mic-dsp` / `noiseSuppression`：上报手机端浏览器降噪开关，请求联动降低电脑端降噪强度 |
+| 服务端 → 手机 | 文本 | `mic-dsp`：返回当前生效的电脑端 `denoiseStrength` |
 
 握手行为：
 
@@ -428,7 +436,7 @@ recordings/phone-mic-YYYYMMDD-HHMMSS.wav
 - USB 网络共享插入或网络变化后，证书管理器和 `/setup` 地址列表会自动刷新；旧连接不会中断。
 - WSS 回退路径中，电脑到手机的发送队列限制为 16 帧（约 320 ms），拥塞时丢弃最旧帧，避免延迟持续累积。
 - 手机麦克风帧先进入独立的 16 帧处理队列，再由单线程完成降噪、录音和虚拟声卡输出，避免磁盘或降噪阻塞网络读循环。
-- WebRTC 麦克风接收使用 40 ms、最多 32 包的重排缓冲；超时缺口最多补齐 3 帧 PLC，更大缺口重置解码器。WSS Opus 回退路径同样最多补齐 3 个连续序列缺口，重复包直接丢弃。
+- WebRTC 麦克风接收使用 40 ms、最多 32 包的重排缓冲；超时缺口最多补齐 3 帧（最后 1 帧先尝试 `DecodeFEC` 再回退 `DecodePLC`，其余直接用 PLC），更大缺口重置解码器。WSS Opus 回退路径同样最多补齐 3 个连续序列缺口，重复包直接丢弃。
 - Opus 编解码发生配置不兼容、Ogg 容器误输出、非 20 ms 帧或运行时错误时，只把对应方向降回 PCM，不中断另一方向和连接。
 - 手机端 Opus 发送缓冲阈值收紧为 8 KiB，避免压缩后码率较低却在发送队列中积压秒级延迟。
 - WSS 回退路径的手机播放缓冲在连续欠载时提高目标缓冲；链路恢复稳定后逐步降回 60 ms。WebRTC 主路径使用浏览器 NetEq 自适应。
@@ -594,7 +602,7 @@ WebRTC 丢包矩阵还需要 Playwright、`sounddevice`、Clumsy/WinDivert 和�
 - 手机浏览器必须通过 HTTPS 才能获得麦克风权限，首次需要接受自签证书。
 - WSS 回退路径的 Opus 依赖浏览器 WebCodecs 的裸 Opus 支持；不支持时保持 PCM。WebRTC 主路径使用浏览器内建 Opus，不依赖 WebCodecs。
 - 当前为同一局域网直连，未配置 STUN/TURN，跨网段或 NAT 场景不在支持范围内。
-- SDP 虽声明 `useinbandfec=1`，但 Pion 编码器实际未验证开启 Opus in-band FEC；当前依赖 NACK/重传、NetEq、重排和 PLC。
+- 电脑端下行编码为 CELT-only，不携带 SILK LBRR（带内 FEC），下行抗丢包依赖 NACK/重传、NetEq、重排、`SetLossRate`（可选）与接收端 NetEq 隐藏；上行缺口最后 1 帧会先尝试 `DecodeFEC`，失败退回 PLC。
 - PWA 的息屏播放和后台稳定性受手机系统影响，无法保证所有品牌一致。
 - Party Mode 的时间线测试和 120 秒网络模拟不等价于真实手机声学同步；手机扬声器、耳机和蓝牙硬件延迟仍需逐台校准。
 - 浏览器无法可靠地在锁屏后持续采集麦克风。

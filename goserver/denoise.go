@@ -95,9 +95,26 @@ func NewDenoiser(strength float64) *Denoiser {
 	return d
 }
 
-// Strength returns the configured suppression strength.
+// Strength returns the current suppression strength.
 func (d *Denoiser) Strength() float64 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	return d.strength
+}
+
+// SetStrength updates the suppression strength, clamped to [0, 1].
+func (d *Denoiser) SetStrength(strength float64) {
+	if math.IsNaN(strength) {
+		return
+	}
+	if strength < 0 {
+		strength = 0
+	} else if strength > 1 {
+		strength = 1
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.strength = strength
 }
 
 // Process filters one or more PCM frames of little-endian int16 mono audio.
@@ -108,6 +125,7 @@ func (d *Denoiser) Process(pcm []byte) []byte {
 
 	sampleCount := len(pcm) / 2
 	if sampleCount == 0 || d.strength == 0 {
+		d.outQ = d.outQ[:0]
 		out := make([]byte, len(pcm))
 		copy(out, pcm)
 		return out

@@ -43,6 +43,7 @@ const state = {
   wakeLock: null,
   deferredInstall: null,
   keepAwake: true,
+  browserNS: false,
   keepAliveAudio: null,
   contextPromise: null,
   lastMessageAt: 0,
@@ -73,6 +74,10 @@ const state = {
 };
 
 const TOKEN_KEY = 'bridge-token';
+const BROWSER_NS_KEY = 'bridge-browser-ns';
+try {
+  state.browserNS = localStorage.getItem(BROWSER_NS_KEY) === '1';
+} catch {}
 const WS_PING_INTERVAL_MS = 2000;
 const WS_SILENCE_TIMEOUT_MS = 15000;
 const MAX_WS_BUFFERED_BYTES = 32 * 1024;
@@ -242,6 +247,7 @@ async function connect(manual = false) {
           opus: { ...(state.config.opus || {}), ...(msg.opus || {}) },
         };
         state.opusSupport = { speaker: false, mic: false };
+        sendMicDSPSettings(ws);
         log('config ' + JSON.stringify(msg));
         negotiateInitialCodec(ws, msg).catch((err) => {
           log('Opus 能力协商失败：' + (err.message || err));
@@ -259,6 +265,8 @@ async function connect(manual = false) {
         activateWebRTC(ws, msg);
       } else if (msg.type === 'webrtc-fallback') {
         fallbackToWSS(ws, false, msg.reason || 'WebRTC 不可用');
+      } else if (msg.type === 'mic-dsp') {
+        log('电脑端降噪强度已同步：' + msg.denoiseStrength);
       } else if (msg.type === 'pong') {
         if (typeof msg.t === 'number') state.rtt = performance.now() - msg.t;
       } else if (msg.type === 'media-control' && msg.action === 'toggle') {
@@ -1406,6 +1414,15 @@ function stopMediaStream(stream) {
   } catch {}
 }
 
+function sendMicDSPSettings(ws = state.ws) {
+  if (!ws || ws.readyState !== WebSocket.OPEN || ws !== state.ws) return;
+  try {
+    ws.send(JSON.stringify({ type: 'mic-dsp', noiseSuppression: Boolean(state.browserNS) }));
+  } catch (err) {
+    log('发送手机端降噪设置失败：' + (err.message || err));
+  }
+}
+
 async function startMic() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     $('micState').textContent = '浏览器不支持';
@@ -1420,7 +1437,7 @@ async function startMic() {
       audio: {
         channelCount: state.config.micChannels,
         echoCancellation: false,
-        noiseSuppression: false,
+        noiseSuppression: Boolean(state.browserNS),
         autoGainControl: false,
       },
     });
@@ -1491,6 +1508,7 @@ async function startMic() {
   state.micNode = node;
   state.micAnalyser = analyser;
   state.micOn = true;
+  sendMicDSPSettings(ws);
   attachMicToWebRTC(ws).catch((err) => {
     log('WebRTC 麦克风挂接失败，继续使用 WSS：' + (err.message || err));
   });
@@ -1939,6 +1957,30 @@ $('vol').addEventListener('input', (event) => {
   $('volRing').style.background = `conic-gradient(var(--accent) ${v}%, var(--line) ${v}% 100%)`;
   if (state.gain) state.gain.gain.value = v / 100;
   if (state.rtcAudio) state.rtcAudio.volume = v / 100;
+});
+
+$('browserNS').checked = Boolean(state.browserNS);
+$('browserNS').addEventListener('change', async (event) => {
+  state.browserNS = event.target.checked;
+  try { localStorage.setItem(BROWSER_NS_KEY, state.browserNS ? '1' : '0'); } catch {}
+  const ws = state.ws;
+  if (!state.micOn) {
+    sendMicDSPSettings(ws);
+    return;
+  }
+  // 采集约束变化需要重建音轨，短暂重启麦克风以应用新设置。
+  event.target.disabled = true;
+  $('micBtn').disabled = true;
+  stopMic();
+  try {
+    await startMic();
+  } catch (err) {
+    log('切换手机端降噪后重启麦克风失败：' + (err.message || err));
+    $('hint').textContent = '切换手机端降噪失败：' + (err.message || err);
+  } finally {
+    event.target.disabled = false;
+    $('micBtn').disabled = !state.ws || state.ws.readyState !== WebSocket.OPEN;
+  }
 });
 
 $('keepAwake').addEventListener('change', (event) => {

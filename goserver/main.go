@@ -29,7 +29,9 @@ func main() {
 	noRecord := flag.Bool("no-record", false, "不把手机麦克风录成文件")
 	noDenoise := flag.Bool("no-denoise", false, "关闭电脑端人声降噪")
 	denoiseStrength := flag.Float64("denoise-strength", 0.75, "降噪强度 0..1")
+	noAGC := flag.Bool("no-agc", false, "关闭麦克风后置自动增益与软限幅")
 	codecMode := flag.String("codec", codecModeAuto, "音频编码：auto（支持时用 Opus）或 pcm")
+	opusLossRate := flag.Int("opus-loss-rate", 0, "扬声器 Opus CELT 预期丢包率（0-100%，0 为关闭）")
 	listDevices := flag.Bool("list-devices", false, "列出可用音频设备")
 	tokenFlag := flag.String("token", "", "固定配对令牌")
 	dataDirFlag := flag.String("data-dir", "", "数据目录（certs/recordings）")
@@ -49,6 +51,9 @@ func main() {
 		log.Fatalf("不支持的音频编码：%s", *codecMode)
 	}
 	*codecMode = normalizeCodecMode(codecModeValue)
+	if *opusLossRate < 0 || *opusLossRate > 100 {
+		log.Fatalf("--opus-loss-rate 必须在 0-100 之间：%d", *opusLossRate)
+	}
 	advertiseIP := strings.TrimSpace(*advertiseIPFlag)
 	if advertiseIP != "" {
 		ip4 := net.ParseIP(advertiseIP).To4()
@@ -86,6 +91,10 @@ func main() {
 	}
 	bridge := NewBridgeWithCodec(token, recordDir, !*noRecord, *speaker, virtualName, denoiser, *codecMode)
 	bridge.advertiseIP = advertiseIP
+	bridge.opusLossRate = *opusLossRate
+	if !*noAGC {
+		bridge.agc = NewMicAGC()
+	}
 	mux := newMux(bridge, *port, advertiseIP, certMgr)
 
 	tlsConfig := &tls.Config{

@@ -179,8 +179,8 @@ func TestOpusMicSequenceGapUsesBoundedPLC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(frames) != 2 || stats.gaps != 1 || stats.plcFrames != 1 {
-		t.Fatalf("frames=%d stats=%+v, want one PLC frame plus current packet", len(frames), stats)
+	if len(frames) != 2 || stats.gaps != 1 || stats.plcFrames+stats.fecFrames != 1 {
+		t.Fatalf("frames=%d stats=%+v, want one concealed/FEC frame plus current packet", len(frames), stats)
 	}
 
 	frames, stats, err = session.decodeMicOpus(third)
@@ -189,6 +189,46 @@ func TestOpusMicSequenceGapUsesBoundedPLC(t *testing.T) {
 	}
 	if len(frames) != 0 || stats.duplicates != 1 {
 		t.Fatalf("duplicate frame was not ignored: frames=%d stats=%+v", len(frames), stats)
+	}
+}
+
+func TestOpusGapUsesFECForLastSlotWithoutDoubleConceal(t *testing.T) {
+	encoder, err := newOpusEncoder(micChannels, opusMicBitrate, opus.ApplicationVoIP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	packets := make([][]byte, 4)
+	for i := range packets {
+		buf := make([]byte, opusEncodeBufferBytes)
+		n, encodeErr := encoder.Encode(testTonePCM(micChannels, 440+float64(i)*40), buf)
+		if encodeErr != nil {
+			t.Fatal(encodeErr)
+		}
+		packets[i] = buf[:n]
+	}
+
+	session := newCodecSession()
+	session.negotiate(codecPCM, codecOpus, true)
+	if _, _, err := session.decodeMicOpusPacket(1, packets[0]); err != nil {
+		t.Fatal(err)
+	}
+	// Lose packets 2 and 3; 4 arrives. One early gap uses PLC, last gap uses DecodeFEC.
+	frames, stats, err := session.decodeMicOpusPacket(4, packets[3])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(frames) != 3 || stats.gaps != 1 || stats.plcFrames != 1 || stats.fecFrames != 1 {
+		t.Fatalf("multi-gap frames=%d stats=%+v, want 1 PLC + 1 FEC-path + 1 current", len(frames), stats)
+	}
+	for i, frame := range frames {
+		if len(frame) != micFrameBytes {
+			t.Fatalf("frame %d length = %d, want %d", i, len(frame), micFrameBytes)
+		}
+	}
+	// Decoder must still decode the next normal packet cleanly afterwards.
+	frames, _, err = session.decodeMicOpusPacket(5, packets[0])
+	if err != nil || len(frames) != 1 {
+		t.Fatalf("post-FEC decode failed: frames=%d err=%v", len(frames), err)
 	}
 }
 

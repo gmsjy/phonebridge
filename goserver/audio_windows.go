@@ -49,12 +49,17 @@ func (c *SpeakerCapture) Start() {
 }
 
 // Stop closes the stream and waits briefly for capture cleanup.
+// The open stream is detached from the struct before closing, so the stream
+// is closed exactly once: either here (taking ownership) or by the capture
+// goroutine after a read error, never by both.
 func (c *SpeakerCapture) Stop() {
 	c.stopOnce.Do(func() {
 		close(c.stopCh)
 		c.streamMu.Lock()
-		if c.stream != nil {
-			_ = c.stream.Close()
+		stream := c.stream
+		c.stream = nil
+		if stream != nil {
+			_ = stream.Close()
 		}
 		c.streamMu.Unlock()
 	})
@@ -176,11 +181,12 @@ func (c *SpeakerCapture) run() {
 		}
 
 		c.streamMu.Lock()
-		if c.stream == stream {
-			c.stream = nil
-		}
+		owned := c.stream == stream
+		c.stream = nil
 		c.streamMu.Unlock()
-		_ = stream.Close()
+		if owned {
+			_ = stream.Close()
+		}
 		if c.stopping() {
 			return
 		}
@@ -239,6 +245,7 @@ type MicSink struct {
 	recordEnabled bool
 	virtualName   string
 	denoiser      *Denoiser
+	agc           *MicAGC
 	openPlayback  playbackOpener
 	retryDelay    time.Duration
 	maxRetryDelay time.Duration
@@ -294,13 +301,16 @@ func (s *MicSink) Start() {
 	go s.playLoop()
 }
 
-// Stop closes files and the virtual playback stream.
+// Stop closes files and the virtual playback stream. Like SpeakerCapture.Stop,
+// the stream is detached before closing so it is closed exactly once.
 func (s *MicSink) Stop() {
 	s.stopOnce.Do(func() {
 		close(s.stopCh)
 		s.streamMu.Lock()
-		if s.player != nil {
-			_ = s.player.Close()
+		player := s.player
+		s.player = nil
+		if player != nil {
+			_ = player.Close()
 		}
 		s.streamMu.Unlock()
 	})
@@ -360,9 +370,17 @@ func (s *MicSink) feedLoop() {
 	}
 }
 
+// SetAGC attaches an optional post-denoise AGC stage.
+func (s *MicSink) SetAGC(agc *MicAGC) {
+	s.agc = agc
+}
+
 func (s *MicSink) consumeFrame(pcm []byte) {
 	if s.denoiser != nil {
 		pcm = s.denoiser.Process(pcm)
+	}
+	if s.agc != nil {
+		pcm = s.agc.Process(pcm)
 	}
 
 	wrote := false
@@ -530,12 +548,13 @@ func (s *MicSink) playLoop() {
 		log.Printf("手机麦克风已接入虚拟声卡播放端：%s", name)
 
 		writeErr := s.writePlayback(player, channels)
-		_ = player.Close()
 		s.streamMu.Lock()
-		if s.player == player {
-			s.player = nil
-		}
+		owned := s.player == player
+		s.player = nil
 		s.streamMu.Unlock()
+		if owned {
+			_ = player.Close()
+		}
 		if s.isStopping() {
 			return
 		}

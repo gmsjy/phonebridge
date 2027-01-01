@@ -31,6 +31,7 @@ type webrtcSession struct {
 	speakerTrack   *webrtc.TrackLocalStaticSample
 	speakerEncoder *opus.Encoder
 	speakerMu      sync.Mutex
+	packetBuf      []byte
 
 	micCodec *codecSession
 
@@ -155,6 +156,10 @@ func newWebRTCSession(bridge *Bridge, client *wsClient) (*webrtcSession, error) 
 	if err != nil {
 		_ = pc.Close()
 		return nil, fmt.Errorf("初始化 WebRTC Opus 编码器失败：%w", err)
+	}
+	if err := applySpeakerLossRate(speakerEncoder, bridge.opusLossRate); err != nil {
+		_ = pc.Close()
+		return nil, fmt.Errorf("设置 Opus 丢包率参数失败：%w", err)
 	}
 
 	micCodec := newCodecSession()
@@ -352,9 +357,14 @@ func (s *webrtcSession) writeSpeaker(pcm []byte) error {
 	}
 
 	s.speakerMu.Lock()
-	packet := make([]byte, opusEncodeBufferBytes)
-	n, err := s.speakerEncoder.Encode(pcm, packet)
+	if s.packetBuf == nil {
+		s.packetBuf = make([]byte, opusEncodeBufferBytes)
+	}
+	n, err := s.speakerEncoder.Encode(pcm, s.packetBuf)
+	packet := s.packetBuf
 	s.speakerMu.Unlock()
+	// WriteSample 内部由 OpusPayloader 同步复制 payload，返回后才能复用
+	// packetBuf；因此这里在锁外使用是安全的。
 	if err != nil {
 		return fmt.Errorf("WebRTC Opus 编码失败：%w", err)
 	}
@@ -408,6 +418,7 @@ func (b *Bridge) decodeWebRTCMic(seq uint32, packet []byte) {
 	}
 	b.opusSeqGaps.Add(int64(stats.gaps))
 	b.opusPLCFrames.Add(int64(stats.plcFrames))
+	b.opusFECFrames.Add(int64(stats.fecFrames))
 	b.opusDuplicates.Add(int64(stats.duplicates))
 	if err != nil {
 		b.rtcErrors.Add(1)

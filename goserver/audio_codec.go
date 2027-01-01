@@ -43,6 +43,7 @@ type queuedSpeakerFrame struct {
 type opusDecodeStats struct {
 	gaps       int
 	plcFrames  int
+	fecFrames  int
 	duplicates int
 }
 
@@ -55,10 +56,12 @@ type codecSession struct {
 	speaker string
 	mic     string
 
-	speakerEncoder *opus.Encoder
-	micDecoder     *opus.Decoder
-	lastMicSeq     uint32
-	haveMicSeq     bool
+	speakerEncoder  *opus.Encoder
+	speakerLossRate int
+	encodeBuf       []byte
+	micDecoder      *opus.Decoder
+	lastMicSeq      uint32
+	haveMicSeq      bool
 }
 
 func newCodecSession() *codecSession {
@@ -92,7 +95,7 @@ func (s *codecSession) negotiate(requestedSpeaker, requestedMic string, allowOpu
 		s.speakerEncoder = nil
 	} else if s.speaker != codecOpus || s.speakerEncoder == nil {
 		encoder, err := newOpusEncoder(speakerChannels, opusSpeakerBitrate, opus.ApplicationAudio)
-		if err == nil {
+		if err == nil && applySpeakerLossRate(encoder, s.speakerLossRate) == nil {
 			s.speaker = codecOpus
 			s.speakerEncoder = encoder
 		} else {
@@ -131,6 +134,8 @@ func (s *codecSession) observeMicSequence(seq uint32) {
 	s.mu.Unlock()
 }
 
+// newOpusEncoder uses constrained VBR (the library default) so transient music
+// peaks get extra bits without unbounded bitrate spikes on the network queue.
 func newOpusEncoder(channels, bitrate int, application opus.Application) (*opus.Encoder, error) {
 	return opus.NewEncoder(
 		opus.WithSampleRate(sampleRate),
@@ -138,8 +143,19 @@ func newOpusEncoder(channels, bitrate int, application opus.Application) (*opus.
 		opus.WithBitrate(bitrate),
 		opus.WithComplexity(opusEncoderComplexity),
 		opus.WithApplication(application),
-		opus.WithVBR(false),
+		opus.WithVBR(true),
+		opus.WithConstrainedVBR(true),
 	)
+}
+
+// applySpeakerLossRate sets the CELT expected loss rate (0-100%). Note that
+// speaker encoding produces CELT-only packets, which never carry SILK in-band
+// FEC; SetLossRate is the CELT-native packet-loss robustness knob.
+func applySpeakerLossRate(encoder *opus.Encoder, lossRate int) error {
+	if lossRate <= 0 {
+		return nil
+	}
+	return encoder.SetLossRate(lossRate)
 }
 
 // encodeSpeaker converts one captured PCM frame into either the legacy PCM
@@ -159,8 +175,10 @@ func (s *codecSession) encodeSpeaker(frame queuedSpeakerFrame) ([]byte, bool, er
 			fmt.Errorf("Opus 编码输入长度异常：%d", len(frame.pcm))
 	}
 
-	packet := make([]byte, opusEncodeBufferBytes)
-	n, err := s.speakerEncoder.Encode(frame.pcm, packet)
+	if s.encodeBuf == nil {
+		s.encodeBuf = make([]byte, opusEncodeBufferBytes)
+	}
+	n, err := s.speakerEncoder.Encode(frame.pcm, s.encodeBuf)
 	if err != nil {
 		s.speaker = codecPCM
 		s.speakerEncoder = nil
@@ -173,7 +191,8 @@ func (s *codecSession) encodeSpeaker(frame queuedSpeakerFrame) ([]byte, bool, er
 		return buildPCMAudioMessage(audioMessagePCMToPhone, frame.pcm), false,
 			fmt.Errorf("Opus 包长度异常：%d", n)
 	}
-	return buildOpusAudioMessage(audioMessageOpusToPhone, frame.seq, packet[:n]), true, nil
+	// buildOpusAudioMessage 会复制 payload，encodeBuf 可以在下一帧复用。
+	return buildOpusAudioMessage(audioMessageOpusToPhone, frame.seq, s.encodeBuf[:n]), true, nil
 }
 
 // decodeMicOpus decodes one 20 ms Opus packet and fills short sequence gaps
@@ -222,6 +241,18 @@ func (s *codecSession) decodeMicOpusPacket(seq uint32, payload []byte) ([][]byte
 				s.resetMicDecoderLocked()
 			} else {
 				for i := 0; i < missing; i++ {
+					// Only the last missing frame can be recovered from the
+					// arriving packet's in-band FEC. DecodeFEC internally falls
+					// back to PLC concealment when the packet carries no LBRR,
+					// so on success we must NOT run PLC again for that slot.
+					if i == missing-1 {
+						pcm, fecErr := decodeOpusFEC(s.micDecoder, payload)
+						if fecErr == nil {
+							frames = append(frames, pcm)
+							stats.fecFrames++
+							continue
+						}
+					}
 					pcm, plcErr := decodeOpusPLC(s.micDecoder)
 					if plcErr != nil {
 						s.resetMicDecoderLocked()
@@ -261,6 +292,17 @@ func decodeOpusFrame(decoder *opus.Decoder, packet []byte) ([]byte, error) {
 	}
 	if n != frameFrames {
 		return nil, fmt.Errorf("%w：%d samples, want %d", errUnexpectedOpusFrameSize, n, frameFrames)
+	}
+	return int16ToLittleEndian(samples), nil
+}
+
+// decodeOpusFEC asks the decoder to recover the 20 ms gap immediately preceding
+// `packet`. Non-SILK packets without LBRR still produce a 20 ms PLC frame from
+// the library, which advances decoder concealment state exactly once.
+func decodeOpusFEC(decoder *opus.Decoder, packet []byte) ([]byte, error) {
+	samples := make([]int16, frameFrames*micChannels)
+	if err := decoder.DecodeFEC(packet, samples); err != nil {
+		return nil, err
 	}
 	return int16ToLittleEndian(samples), nil
 }

@@ -108,20 +108,24 @@ func startWSHeartbeatEvery(client *wsClient, interval time.Duration) func() {
 
 // Bridge owns the current phone connection, audio pipelines and shared state.
 type Bridge struct {
-	token       string
-	recordDir   string
-	record      bool
-	speakerName string
-	virtualName string
-	denoiser    *Denoiser
-	codecMode   string
-	advertiseIP string
+	token        string
+	recordDir    string
+	record       bool
+	speakerName  string
+	virtualName  string
+	denoiser     *Denoiser
+	agc          *MicAGC
+	opusLossRate int
+	codecMode    string
+	advertiseIP  string
 
-	mu            sync.Mutex
-	ws            *wsClient
-	connecting    bool
-	connectedFrom string
-	connectedUser string
+	mu                  sync.Mutex
+	browserNS           bool
+	baseDenoiseStrength float64
+	ws                  *wsClient
+	connecting          bool
+	connectedFrom       string
+	connectedUser       string
 
 	audioLifecycleMu sync.Mutex
 	audioMu          sync.Mutex
@@ -139,6 +143,7 @@ type Bridge struct {
 	opusSentFrames   atomic.Int64
 	opusRecvFrames   atomic.Int64
 	opusPLCFrames    atomic.Int64
+	opusFECFrames    atomic.Int64
 	opusSeqGaps      atomic.Int64
 	opusDuplicates   atomic.Int64
 	opusErrors       atomic.Int64
@@ -165,6 +170,9 @@ func NewBridgeWithCodec(token, recordDir string, record bool, speakerName, virtu
 		virtualName: virtualName,
 		denoiser:    denoiser,
 		codecMode:   normalizeCodecMode(codecMode),
+	}
+	if denoiser != nil {
+		bridge.baseDenoiseStrength = denoiser.Strength()
 	}
 	bridge.party = newPartyHub(partyHubConfig{
 		token:       token,
@@ -193,6 +201,7 @@ func (b *Bridge) releaseReservation() {
 // finishClientSession keeps the connection slot reserved until its audio
 // pipeline has stopped, preventing a reconnect from racing with old cleanup.
 func (b *Bridge) finishClientSession(client *wsClient, cleanup func()) {
+	b.setBrowserNoiseSuppression(false)
 	cleanup()
 	b.mu.Lock()
 	if b.ws == client {
@@ -234,6 +243,7 @@ func (b *Bridge) startAudio() {
 		b.enqueue(queue, frame)
 	}, b.speakerName)
 	sink := NewMicSink(b.recordDir, b.record, b.virtualName, b.denoiser)
+	sink.SetAGC(b.agc)
 	b.capture = capture
 	b.micSink = sink
 	b.queue = queue
@@ -246,6 +256,7 @@ func (b *Bridge) startAudio() {
 	b.opusSentFrames.Store(0)
 	b.opusRecvFrames.Store(0)
 	b.opusPLCFrames.Store(0)
+	b.opusFECFrames.Store(0)
 	b.opusSeqGaps.Store(0)
 	b.opusDuplicates.Store(0)
 	b.opusErrors.Store(0)
@@ -285,6 +296,7 @@ func (b *Bridge) pump(queue chan queuedSpeakerFrame, stop chan struct{}, done ch
 		case <-stop:
 			return
 		case frame := <-queue:
+			b.queuedFrames.Add(-1)
 			if !frame.capturedAt.IsZero() && time.Since(frame.capturedAt) > maxSpeakerFrameAge {
 				b.droppedFrames.Add(1)
 				b.staleFrames.Add(1)
@@ -302,7 +314,10 @@ func (b *Bridge) pump(queue chan queuedSpeakerFrame, stop chan struct{}, done ch
 			}
 			audio := client.audio
 			if audio == nil {
-				audio = newCodecSession()
+				// handleWebSocket 建立连接时已初始化 codecSession，
+				// 正常不会到这里；避免每帧新建会话丢失 Opus 编码器状态。
+				b.droppedFrames.Add(1)
+				continue
 			}
 			message, usedOpus, encodeErr := audio.encodeSpeaker(frame)
 			if encodeErr != nil {
@@ -425,45 +440,51 @@ func (b *Bridge) Status() map[string]any {
 	if b.denoiser != nil {
 		strength = b.denoiser.Strength()
 	}
+	b.mu.Lock()
+	browserNS := b.browserNS
+	b.mu.Unlock()
 	status := map[string]any{
-		"connected":        connected,
-		"audioRunning":     running,
-		"client":           client,
-		"clientDevice":     clientDevice,
-		"codecMode":        b.codecMode,
-		"codecs":           b.advertisedCodecs(),
-		"speakerCodec":     speakerCodec,
-		"micCodec":         micCodec,
-		"transport":        transport,
-		"sampleRate":       sampleRate,
-		"channels":         speakerChannels,
-		"frameFrames":      frameFrames,
-		"micChannels":      micChannels,
-		"captureDevice":    captureDevice,
-		"captureError":     nullableString(captureError),
-		"micSink":          micSinkLabel,
-		"micSinkError":     nullableString(micSinkError),
-		"recordFile":       nullableString(recordFile),
-		"virtualSpeaker":   b.virtualName,
-		"capturedFrames":   capturedFrames,
-		"queuedFrames":     b.queuedFrames.Load(),
-		"sentFrames":       b.sentFrames.Load(),
-		"droppedFrames":    b.droppedFrames.Load(),
-		"staleFrames":      b.staleFrames.Load(),
-		"opusSentFrames":   b.opusSentFrames.Load(),
-		"opusRecvFrames":   b.opusRecvFrames.Load(),
-		"opusPLCFrames":    b.opusPLCFrames.Load(),
-		"opusSeqGaps":      b.opusSeqGaps.Load(),
-		"opusDuplicates":   b.opusDuplicates.Load(),
-		"opusErrors":       b.opusErrors.Load(),
-		"rtcSpeakerFrames": b.rtcSpeakerFrames.Load(),
-		"rtcMicFrames":     b.rtcMicFrames.Load(),
-		"rtcErrors":        b.rtcErrors.Load(),
-		"micFrames":        micFrames,
-		"micWritten":       micWritten,
-		"denoiseEnabled":   b.denoiser != nil,
-		"denoiseStrength":  strength,
-		"networkIPs":       networkIPList(networkAddresses(b.advertiseIP)),
+		"agcEnabled":              b.agc != nil && b.agc.Enabled(),
+		"browserNoiseSuppression": browserNS,
+		"connected":               connected,
+		"audioRunning":            running,
+		"client":                  client,
+		"clientDevice":            clientDevice,
+		"codecMode":               b.codecMode,
+		"codecs":                  b.advertisedCodecs(),
+		"speakerCodec":            speakerCodec,
+		"micCodec":                micCodec,
+		"transport":               transport,
+		"sampleRate":              sampleRate,
+		"channels":                speakerChannels,
+		"frameFrames":             frameFrames,
+		"micChannels":             micChannels,
+		"captureDevice":           captureDevice,
+		"captureError":            nullableString(captureError),
+		"micSink":                 micSinkLabel,
+		"micSinkError":            nullableString(micSinkError),
+		"recordFile":              nullableString(recordFile),
+		"virtualSpeaker":          b.virtualName,
+		"capturedFrames":          capturedFrames,
+		"queuedFrames":            b.queuedFrames.Load(),
+		"sentFrames":              b.sentFrames.Load(),
+		"droppedFrames":           b.droppedFrames.Load(),
+		"staleFrames":             b.staleFrames.Load(),
+		"opusSentFrames":          b.opusSentFrames.Load(),
+		"opusRecvFrames":          b.opusRecvFrames.Load(),
+		"opusPLCFrames":           b.opusPLCFrames.Load(),
+		"opusFECFrames":           b.opusFECFrames.Load(),
+		"opusSeqGaps":             b.opusSeqGaps.Load(),
+		"opusDuplicates":          b.opusDuplicates.Load(),
+		"opusErrors":              b.opusErrors.Load(),
+		"rtcSpeakerFrames":        b.rtcSpeakerFrames.Load(),
+		"rtcMicFrames":            b.rtcMicFrames.Load(),
+		"rtcErrors":               b.rtcErrors.Load(),
+		"micFrames":               micFrames,
+		"micWritten":              micWritten,
+		"denoiseEnabled":          b.denoiser != nil,
+		"denoiseStrength":         strength,
+		"networkIPs":              networkIPList(networkAddresses(b.advertiseIP)),
 	}
 	if b.party != nil {
 		status["party"] = b.party.status()
@@ -665,7 +686,9 @@ func (b *Bridge) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client := &wsClient{conn: conn, audio: newCodecSession()}
+	audio := newCodecSession()
+	audio.speakerLossRate = b.opusLossRate
+	client := &wsClient{conn: conn, audio: audio}
 	b.mu.Lock()
 	b.ws = client
 	b.connecting = false
@@ -731,6 +754,7 @@ func (b *Bridge) handleOpusMicFrame(client *wsClient, message []byte) {
 	}
 	b.opusSeqGaps.Add(int64(stats.gaps))
 	b.opusPLCFrames.Add(int64(stats.plcFrames))
+	b.opusFECFrames.Add(int64(stats.fecFrames))
 	b.opusDuplicates.Add(int64(stats.duplicates))
 	if err != nil {
 		b.opusErrors.Add(1)
@@ -779,14 +803,34 @@ func describeClientDevice(userAgent string) string {
 	return device + " · " + browser
 }
 
+// browserNSStrengthCap caps PC denoise when the browser already ran its own NS,
+// avoiding double-suppression hollowing out speech.
+const browserNSStrengthCap = 0.25
+
+func (b *Bridge) setBrowserNoiseSuppression(enabled bool) (float64, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.browserNS = enabled
+	if b.denoiser == nil {
+		return 0, false
+	}
+	strength := b.baseDenoiseStrength
+	if enabled && strength > browserNSStrengthCap {
+		strength = browserNSStrengthCap
+	}
+	b.denoiser.SetStrength(strength)
+	return strength, true
+}
+
 func (b *Bridge) handleTextMessage(client *wsClient, data []byte) {
 	var msg struct {
-		Type    string          `json:"type"`
-		Action  string          `json:"action"`
-		Speaker string          `json:"speaker"`
-		Mic     string          `json:"mic"`
-		SDP     string          `json:"sdp"`
-		T       json.RawMessage `json:"t"`
+		Type             string          `json:"type"`
+		Action           string          `json:"action"`
+		Speaker          string          `json:"speaker"`
+		Mic              string          `json:"mic"`
+		SDP              string          `json:"sdp"`
+		NoiseSuppression bool            `json:"noiseSuppression"`
+		T                json.RawMessage `json:"t"`
 	}
 	if err := json.Unmarshal(data, &msg); err != nil {
 		return
@@ -797,12 +841,20 @@ func (b *Bridge) handleTextMessage(client *wsClient, data []byte) {
 			return
 		}
 		go b.handleWebRTCOffer(client, msg.SDP)
+	case "mic-dsp":
+		strength, enabled := b.setBrowserNoiseSuppression(msg.NoiseSuppression)
+		reply, _ := json.Marshal(map[string]any{
+			"type":             "mic-dsp",
+			"noiseSuppression": msg.NoiseSuppression,
+			"denoiseStrength":  strength,
+			"denoiseEnabled":   enabled,
+		})
+		_ = client.writeText(string(reply))
 	case "webrtc-fallback":
 		client.fallbackWebRTC(true)
 	case "negotiate":
-		if client.audio == nil {
-			client.audio = newCodecSession()
-		}
+		// client.audio 由 handleWebSocket 创建，恒非 nil；此处不再
+		// 惰性赋值，避免与 pump goroutine 的无锁读取构成数据竞争。
 		speaker, mic := client.audio.negotiate(msg.Speaker, msg.Mic, b.opusEnabled())
 		reply, _ := json.Marshal(map[string]any{
 			"type":    "negotiated",

@@ -29,13 +29,15 @@ func (c *SpeakerCapture) DeviceLabel() string { return "" }
 // MicSink is a non-Windows placeholder.
 type MicSink struct {
 	stats AudioStats
+	agc   *MicAGC
 }
 
 func NewMicSink(recordDir string, record bool, virtualName string, denoiser *Denoiser) *MicSink {
 	return &MicSink{}
 }
-func (s *MicSink) Start() {}
-func (s *MicSink) Stop()  {}
+func (s *MicSink) SetAGC(agc *MicAGC) { s.agc = agc }
+func (s *MicSink) Start()             {}
+func (s *MicSink) Stop()              {}
 func (s *MicSink) Feed(pcm []byte) {
 	s.stats.Dropped.Add(1)
 }

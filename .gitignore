@@ -8,6 +8,9 @@ recordings/
 server.log
 server.err
 
+# WorkBuddy workspace data
+.workbuddy/
+
 # Local build tools and caches
 .tools/
 .gopath/
