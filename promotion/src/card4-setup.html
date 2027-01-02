@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1080px; height: 1068px; overflow: hidden; }
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+    background: #07110f; color: #eff8f4; padding: 40px 40px;
+  }
+  .eyebrow { color: #6ee7b7; font-size: 15px; font-weight: 700; letter-spacing: 3px; }
+  h2 { font-size: 36px; font-weight: 800; margin-top: 8px; }
+  .lead { color: #9bb3aa; font-size: 19px; margin-top: 8px; }
+  .browser { margin-top: 28px; border-radius: 24px; overflow: hidden; border: 1px solid rgba(173,230,205,.22); background: #0b1a17; box-shadow: 0 24px 60px rgba(0,0,0,.38); }
+  .bar { height: 54px; background: #12241f; display: flex; align-items: center; gap: 9px; padding: 0 20px; border-bottom: 1px solid rgba(173,230,205,.12); }
+  .dot { width: 13px; height: 13px; border-radius: 50%; }
+  .url { margin-left: 14px; background: #091713; border: 1px solid rgba(173,230,205,.14); border-radius: 9px; padding: 7px 16px; font-size: 15px; color: #b8cec5; font-family: Consolas, monospace; }
+  .view { height: 708px; overflow: hidden; position: relative; }
+  .view img { position: absolute; top: 0; left: 0; width: 1000px; }
+  .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 24px; }
+  .step { background: rgba(20,41,35,.78); border: 1px solid rgba(173,230,205,.14); border-radius: 18px; padding: 16px 18px; display: flex; gap: 14px; align-items: center; }
+  .num { width: 40px; height: 40px; flex: none; border-radius: 12px; background: linear-gradient(135deg, #6ee7b7, #34d399); color: #05251b; font-size: 21px; font-weight: 800; display: flex; align-items: center; justify-content: center; }
+  .step .t { font-size: 18px; font-weight: 800; }
+  .step .s { font-size: 14px; color: #9bb3aa; margin-top: 2px; }
+</style>
+</head>
+<body>
+  <div class="eyebrow">DESKTOP CONSOLE · 电脑端状态页</div>
+  <h2>左边扫码配对，右边实时掌握连接与录音</h2>
+  <div class="lead">仅允许电脑本机访问 /setup，配对令牌默认掩码显示，还可运行时切换采集声源</div>
+
+  <div class="browser">
+    <div class="bar">
+      <span class="dot" style="background:#fb7185"></span>
+      <span class="dot" style="background:#fbbf24"></span>
+      <span class="dot" style="background:#34d399"></span>
+      <div class="url">https://localhost:8443/setup</div>
+    </div>
+    <div class="view"><img src="raw-setup.png"></div>
+  </div>
+
+  <div class="steps">
+    <div class="step"><div class="num">1</div><div><div class="t">运行单个 exe</div><div class="s">一键脚本自动放行防火墙</div></div></div>
+    <div class="step"><div class="num">2</div><div><div class="t">打开状态页</div><div class="s">支持 Wi-Fi / 有线 / USB 共享地址</div></div></div>
+    <div class="step"><div class="num">3</div><div><div class="t">手机扫码</div><div class="s">通过证书提示后点按钮即用</div></div></div>
+  </div>
+</body>
+</html>

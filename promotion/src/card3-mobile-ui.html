@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1080px; height: 1430px; overflow: hidden; }
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+    background: radial-gradient(circle at 90% 0%, rgba(96,165,250,.09), transparent 35%), #07110f;
+    color: #eff8f4; padding: 42px 44px;
+  }
+  .eyebrow { color: #6ee7b7; font-size: 15px; font-weight: 700; letter-spacing: 3px; }
+  h2 { font-size: 36px; font-weight: 800; margin-top: 8px; }
+  .lead { color: #9bb3aa; font-size: 19px; margin-top: 8px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; margin-top: 32px; }
+  .col-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; padding: 0 4px; }
+  .col-title { font-size: 23px; font-weight: 800; }
+  .badge { font-size: 14px; color: #6ee7b7; background: rgba(110,231,183,.12); border: 1px solid rgba(110,231,183,.28); padding: 4px 12px; border-radius: 999px; font-weight: 700; }
+  .phone {
+    width: 476px; height: 1080px; border-radius: 40px; padding: 12px;
+    background: #182b25; border: 2px solid rgba(173,230,205,.22);
+    box-shadow: 0 24px 60px rgba(0,0,0,.42);
+  }
+  .screen { width: 448px; height: 1052px; border-radius: 30px; overflow: hidden; position: relative; background: #07110f; }
+  .screen img { position: absolute; left: 0; top: 0; width: 448px; height: auto; }
+  .notes { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; margin-top: 18px; }
+  .note { font-size: 16px; color: #b8cec5; line-height: 1.55; padding: 0 6px; }
+  .note b { color: #6ee7b7; }
+</style>
+</head>
+<body>
+  <div class="eyebrow">REAL UI · 真实运行截图</div>
+  <h2>没有花哨菜单，核心操作就两个按钮</h2>
+  <div class="lead">点「开始播放」听电脑声音，点「开始说话」把手机变成电脑麦克风</div>
+
+  <div class="grid">
+    <div>
+      <div class="col-head"><div class="col-title">单机主页</div><div class="badge">音箱 + 麦克风</div></div>
+      <div class="phone"><div class="screen"><img src="raw-mobile2.png" style="top:0"></div></div>
+    </div>
+    <div>
+      <div class="col-head"><div class="col-title">Party Mode</div><div class="badge">最多 4 台同步</div></div>
+      <div class="phone"><div class="screen"><img src="raw-party2.png" style="top:0px"></div></div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="note"><b>细节拉满：</b>可切换扬声器/蓝牙耳机与麦克风设备，支持 WAV 录音、通话回声消除（AEC）与一键媒体键控制。</div>
+    <div class="note"><b>多机合唱：</b>每台手机可选单声道/左声道/右声道，支持本机延迟补偿与 3 声校准音对齐。</div>
+  </div>
+</body>
+</html>

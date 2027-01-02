@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1080px; height: 460px; overflow: hidden; }
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+    background: #07110f url("cover-art.png") no-repeat right center / cover;
+    position: relative; color: #eff8f4;
+  }
+  .shade {
+    position: absolute; inset: 0;
+    background: linear-gradient(90deg, #07110f 0%, rgba(7,17,15,.96) 28%, rgba(7,17,15,.72) 45%, rgba(7,17,15,0) 68%);
+  }
+  .copy { position: absolute; left: 58px; top: 64px; z-index: 2; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 9px;
+    padding: 7px 15px; border-radius: 999px;
+    border: 1px solid rgba(110,231,183,.36); background: rgba(52,211,153,.12);
+    color: #6ee7b7; font-size: 18px; font-weight: 700; letter-spacing: 1px;
+  }
+  .pill i { width: 8px; height: 8px; border-radius: 50%; background: #6ee7b7; box-shadow: 0 0 10px #6ee7b7; }
+  h1 { margin-top: 20px; font-size: 50px; line-height: 1.24; font-weight: 800; letter-spacing: 1px; }
+  h1 span { color: #6ee7b7; }
+  .sub { margin-top: 18px; font-size: 21px; color: #b8cec5; letter-spacing: .5px; }
+  .brand { margin-top: 14px; font-size: 15px; color: #6f8980; letter-spacing: 2px; text-transform: uppercase; font-weight: 700; }
+</style>
+</head>
+<body>
+  <div class="shade"></div>
+  <div class="copy">
+    <div class="pill"><i></i>开源免费 · 单文件 · 手机免装 App</div>
+    <h1>把手机变成电脑的<br><span>无线音箱</span>与麦克风</h1>
+    <div class="sub">扫码即用 · 局域网直连 · 支持 4 台手机同步放歌</div>
+    <div class="brand">PhoneBridge 音频桥</div>
+  </div>
+</body>
+</html>

@@ -2,15 +2,15 @@
 //
 // 缓存策略
 // --------
-// * 静态资源（app.js / worklet.js / 图标）：缓存优先，后台更新。
-// * 首页 HTML：网络优先，失败回退缓存，保证改动能及时生效。
-// * /api/status、/ws：一律不缓存。状态接口必须拿实时数据，
-//   WebSocket 握手更不能被缓存拦截。
+// * HTML 与 JS：网络优先，失败回退缓存，避免升级后首屏拿到旧协议脚本。
+// * 图标等静态资源：缓存优先，后台更新。
+// * /api/、/setup、/ws、/party：一律不缓存。
 
-const CACHE = 'phone-audio-v11';
+const CACHE = 'phone-audio-v14';
 
 const SHELL = [
   '/',
+  '/static/ui.css',
   '/static/app.js',
   '/static/worklet.js',
   '/static/party-sync.js',
@@ -24,7 +24,7 @@ const SHELL = [
 ];
 
 // 这些路径永远走网络，不碰缓存
-const NEVER_CACHE = ['/api/', '/ws', '/party'];
+const NEVER_CACHE = ['/api/', '/setup', '/ws', '/party'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -60,16 +60,18 @@ self.addEventListener('fetch', (event) => {
   // 跨域请求不拦截
   if (url.origin !== self.location.origin) return;
 
-  // 首页：网络优先，离线时回退缓存
-  if (url.pathname === '/' || request.mode === 'navigate') {
+  // HTML 与 JS：网络优先，离线时回退缓存，保证前后端协议一致
+  if (url.pathname === '/' || request.mode === 'navigate' || url.pathname.endsWith('.js')) {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          const copy = response.clone();
-          caches.open(CACHE).then((cache) => cache.put('/', copy));
+          if (response && response.status === 200) {
+            const copy = response.clone();
+            caches.open(CACHE).then((cache) => cache.put(request, copy));
+          }
           return response;
         })
-        .catch(() => caches.match('/'))
+        .catch(async () => (await caches.match(request)) || caches.match('/'))
     );
     return;
   }

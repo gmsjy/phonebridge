@@ -19,8 +19,11 @@ func TestRenderSetupPageIncludesDeviceStatus(t *testing.T) {
 		`id="virtualSpeaker"`,
 		`id="partyBadge"`,
 		`id="partyDevices"`,
+		`id="recordState"`,
+		`id="speakerSelect"`,
+		`id="qrModeParty"`,
 		`renderParty(party)`,
-		`fetch('/api/status'`,
+		`apiFetch('/api/status')`,
 		`setInterval(refreshStatus, 2000)`,
 	} {
 		if !strings.Contains(page, want) {

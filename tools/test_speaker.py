@@ -49,6 +49,7 @@ async def run(token: str, port: int, seconds: float) -> int:
         ch = cfg["channels"]
         expected = cfg["frameFrames"] * ch * 2
 
+        await ws.send_json({"type": "speaker", "enabled": True})
         # 先等采集稳定，再开始放音
         await asyncio.sleep(0.5)
 

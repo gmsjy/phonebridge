@@ -123,7 +123,7 @@ func main() {
 	}
 
 	fmt.Println(strings.Repeat("=", 62))
-	fmt.Println("  手机当电脑的扬声器和麦克风 · Go 版")
+	fmt.Println("  音频桥 · 手机当电脑的扬声器和麦克风（Go 版）")
 	fmt.Println(strings.Repeat("=", 62))
 	fmt.Printf("  电脑浏览器打开二维码页并用手机扫码：\n    https://localhost:%d/setup\n\n", *port)
 	fmt.Println("  可用连接地址（USB 网络共享优先；也可在 /setup 页面切换）：")

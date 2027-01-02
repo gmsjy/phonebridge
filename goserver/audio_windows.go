@@ -31,6 +31,7 @@ type SpeakerCapture struct {
 	mu          sync.RWMutex
 	errMsg      string
 	deviceLabel string
+	deviceID    string
 }
 
 // NewSpeakerCapture creates a loopback capture pipeline.
@@ -88,6 +89,13 @@ func (c *SpeakerCapture) DeviceLabel() string {
 	return c.deviceLabel
 }
 
+// DeviceID returns the resolved capture endpoint ID, empty until opened.
+func (c *SpeakerCapture) DeviceID() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.deviceID
+}
+
 func (c *SpeakerCapture) setState(label string, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -136,6 +144,9 @@ func (c *SpeakerCapture) run() {
 			}
 			continue
 		}
+		c.mu.Lock()
+		c.deviceID = id
+		c.mu.Unlock()
 
 		stream, err := wasapi.OpenLoopback(id, wasapi.Config{
 			Rate:     sampleRate,
@@ -243,11 +254,9 @@ type playbackOpener func(string) (playbackStream, int, string, error)
 type MicSink struct {
 	recordDir     string
 	recordEnabled bool
-	virtualName   string
 	denoiser      *Denoiser
 	agc           *MicAGC
 	openPlayback  playbackOpener
-	retryDelay    time.Duration
 	maxRetryDelay time.Duration
 
 	stats AudioStats
@@ -262,6 +271,12 @@ type MicSink struct {
 	streamMu sync.Mutex
 	player   playbackStream
 
+	// deviceMu guards virtualName/retryDelay, which playLoop reads each
+	// iteration while SetPlaybackDevice swaps them at runtime.
+	deviceMu    sync.Mutex
+	virtualName string
+	retryDelay  time.Duration
+
 	mu                  sync.Mutex
 	wav                 *WAVWriter
 	wavPath             string
@@ -272,12 +287,9 @@ type MicSink struct {
 
 // NewMicSink creates the microphone sink.
 func NewMicSink(recordDir string, record bool, virtualName string, denoiser *Denoiser) *MicSink {
-	if !record {
-		recordDir = ""
-	}
 	return &MicSink{
 		recordDir:     recordDir,
-		recordEnabled: recordDir != "",
+		recordEnabled: record && recordDir != "",
 		virtualName:   virtualName,
 		denoiser:      denoiser,
 		openPlayback:  openVirtualPlayback,
@@ -293,7 +305,10 @@ func NewMicSink(recordDir string, record bool, virtualName string, denoiser *Den
 func (s *MicSink) Start() {
 	s.feedCh = make(chan []byte, micInputQueueFrames)
 	go s.feedLoop()
-	if s.virtualName == "" {
+	s.deviceMu.Lock()
+	target := s.virtualName
+	s.deviceMu.Unlock()
+	if target == "" {
 		close(s.doneCh)
 		return
 	}
@@ -383,8 +398,12 @@ func (s *MicSink) consumeFrame(pcm []byte) {
 		pcm = s.agc.Process(pcm)
 	}
 
+	s.mu.Lock()
+	recordEnabled := s.recordEnabled
+	s.mu.Unlock()
+
 	wrote := false
-	if s.recordEnabled {
+	if recordEnabled {
 		if err := s.writeWAV(pcm); err != nil {
 			s.setWAVError(err)
 		} else {
@@ -429,23 +448,54 @@ func (s *MicSink) WAVPath() string {
 	return s.wavPath
 }
 
+// SetRecording toggles WAV recording for the current microphone session.
+// Turning it off closes the active WAV immediately so no further samples are written.
+func (s *MicSink) SetRecording(enabled bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.recordEnabled = enabled && s.recordDir != ""
+	if !s.recordEnabled && s.wav != nil {
+		_ = s.wav.Close()
+		s.wav = nil
+	}
+	return s.recordEnabled
+}
+
+func (s *MicSink) RecordEnabled() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.recordEnabled
+}
+
+func (s *MicSink) IsRecording() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.recordEnabled && s.wav != nil
+}
+
 // Label returns a human-readable sink description.
 func (s *MicSink) Label() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var parts []string
-	if s.resolvedVirtualName != "" && s.playError == "" {
-		parts = append(parts, "虚拟声卡 "+s.resolvedVirtualName)
+	virtual := s.resolvedVirtualName
+	if virtual == "" && s.playError == "" {
+		s.deviceMu.Lock()
+		virtual = s.virtualName
+		s.deviceMu.Unlock()
 	}
-	if s.recordEnabled || s.wavPath != "" {
-		if s.wavPath != "" {
+	if virtual != "" && s.playError == "" {
+		parts = append(parts, "接入设备 "+virtual)
+	}
+	if s.recordEnabled {
+		if s.wav != nil && s.wavPath != "" {
 			parts = append(parts, "录音文件 "+filepath.Base(s.wavPath))
 		} else {
-			parts = append(parts, "录音文件（等待手机麦克风数据）")
+			parts = append(parts, "录音文件（等待麦克风音频写入）")
 		}
 	}
 	if len(parts) == 0 {
-		return "丢弃（未配置落点）"
+		return "仅实时丢弃（录音与播放设备均未启用）"
 	}
 	return strings.Join(parts, " + ")
 }
@@ -472,7 +522,7 @@ func (s *MicSink) setWAVError(err error) {
 func (s *MicSink) setPlayError(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.playError = "虚拟声卡不可用：" + err.Error()
+	s.playError = "播放设备不可用：" + err.Error()
 }
 
 func (s *MicSink) clearPlayError() {
@@ -519,7 +569,10 @@ func (s *MicSink) playLoop() {
 		if s.isStopping() {
 			return
 		}
-		player, channels, name, err := s.openPlayback(s.virtualName)
+		s.deviceMu.Lock()
+		target := s.virtualName
+		s.deviceMu.Unlock()
+		player, channels, name, err := s.openPlayback(target)
 		if err != nil {
 			s.setPlayError(err)
 			log.Printf("%v（将自动重试）", err)
@@ -545,7 +598,7 @@ func (s *MicSink) playLoop() {
 		if dropped := drainPlaybackQueue(s.playCh); dropped > 0 {
 			s.stats.Dropped.Add(int64(dropped))
 		}
-		log.Printf("手机麦克风已接入虚拟声卡播放端：%s", name)
+		log.Printf("手机麦克风已接入播放设备：%s", name)
 
 		writeErr := s.writePlayback(player, channels)
 		s.streamMu.Lock()
@@ -579,7 +632,7 @@ func (s *MicSink) writePlayback(player playbackStream, channels int) error {
 				pcm = spreadMono(pcm, channels)
 			}
 			if _, err := player.Write(pcm); err != nil {
-				return fmt.Errorf("写入虚拟声卡失败：%w", err)
+				return fmt.Errorf("写入播放设备失败：%w", err)
 			}
 		}
 	}
@@ -592,10 +645,32 @@ func (s *MicSink) setResolvedVirtualName(name string) {
 }
 
 func (s *MicSink) playbackRetryDelay() time.Duration {
-	if s.retryDelay <= 0 {
+	s.deviceMu.Lock()
+	delay := s.retryDelay
+	s.deviceMu.Unlock()
+	if delay <= 0 {
 		return virtualPlaybackRetryInitial
 	}
-	return s.retryDelay
+	return delay
+}
+
+// SetPlaybackDevice switches the render endpoint that phone-mic audio plays
+// to. The playback loop re-resolves the device on its next iteration; closing
+// the current stream makes it retry immediately with the new name. WAV
+// recording is unaffected and keeps writing to the open file.
+func (s *MicSink) SetPlaybackDevice(name string) {
+	s.deviceMu.Lock()
+	s.virtualName = name
+	s.retryDelay = virtualPlaybackRetryInitial
+	s.deviceMu.Unlock()
+
+	s.streamMu.Lock()
+	player := s.player
+	s.player = nil
+	s.streamMu.Unlock()
+	if player != nil {
+		_ = player.Close()
+	}
 }
 
 func nextRetryDelay(current, max time.Duration) time.Duration {
@@ -706,7 +781,7 @@ func resolveVirtualDevice(name string) (string, string, error) {
 			return dev.ID, dev.Name, nil
 		}
 	}
-	return "", "", fmt.Errorf("未找到虚拟声卡 %q", name)
+	return "", "", fmt.Errorf("未找到播放设备 %q", name)
 }
 
 func findVirtualSpeakerName() string {
@@ -723,6 +798,27 @@ func findVirtualSpeakerName() string {
 		}
 	}
 	return ""
+}
+
+// validateRenderDeviceName checks that a render endpoint with the given name
+// (exact or fuzzy match) exists before it is used as the mic-sink target.
+func validateRenderDeviceName(name string) error {
+	_, _, err := resolveVirtualDevice(name)
+	return err
+}
+
+func renderDeviceNames() ([]string, error) {
+	devices, err := wasapi.Devices(wasapi.Render, wasapi.StateActive)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(devices))
+	for _, dev := range devices {
+		if strings.TrimSpace(dev.Name) != "" {
+			names = append(names, dev.Name)
+		}
+	}
+	return names, nil
 }
 
 func listAudioDevices() {
@@ -746,4 +842,65 @@ func valueOr(v, fallback string) string {
 		return fallback
 	}
 	return v
+}
+
+// muteEndpointsExcept mutes every active render endpoint whose ID is not in
+// except. Already-muted endpoints are left untouched. It returns the muted
+// IDs (mapped to their previous state, always false) and display names so the
+// caller can restore them later. WASAPI loopback captures post-mute audio, so
+// the capture endpoint itself must never be passed outside except.
+func muteEndpointsExcept(except map[string]bool) (map[string]bool, []string, error) {
+	devices, err := wasapi.Devices(wasapi.Render, wasapi.StateActive)
+	if err != nil {
+		return nil, nil, err
+	}
+	previous := make(map[string]bool)
+	names := make([]string, 0)
+	for _, dev := range devices {
+		if except[dev.ID] || strings.TrimSpace(dev.Name) == "" {
+			continue
+		}
+		mixer, err := wasapi.OpenMixer(dev.ID, wasapi.Render)
+		if err != nil {
+			continue
+		}
+		current, err := mixer.Mute()
+		if err == nil && !current {
+			if err := mixer.SetMute(true); err == nil {
+				previous[dev.ID] = false
+				names = append(names, dev.Name)
+			}
+		}
+		_ = mixer.Close()
+	}
+	return previous, names, nil
+}
+
+// restoreMutedEndpoints re-enables audio on the endpoints muted by
+// muteEndpointsExcept (previous maps device ID to the mute state to restore).
+func restoreMutedEndpoints(previous map[string]bool) error {
+	var firstErr error
+	for id, state := range previous {
+		mixer, err := wasapi.OpenMixer(id, wasapi.Render)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if err := mixer.SetMute(state); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		_ = mixer.Close()
+	}
+	return firstErr
+}
+
+// defaultRenderDeviceID returns the ID of the current default render endpoint.
+func defaultRenderDeviceID() (string, error) {
+	dev, err := wasapi.DefaultDevice(wasapi.Render, wasapi.Console)
+	if err != nil {
+		return "", err
+	}
+	return dev.ID, nil
 }

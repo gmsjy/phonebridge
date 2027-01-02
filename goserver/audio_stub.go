@@ -35,9 +35,13 @@ type MicSink struct {
 func NewMicSink(recordDir string, record bool, virtualName string, denoiser *Denoiser) *MicSink {
 	return &MicSink{}
 }
-func (s *MicSink) SetAGC(agc *MicAGC) { s.agc = agc }
-func (s *MicSink) Start()             {}
-func (s *MicSink) Stop()              {}
+func (s *MicSink) SetAGC(agc *MicAGC)            { s.agc = agc }
+func (s *MicSink) SetRecording(b bool) bool      { return false }
+func (s *MicSink) SetPlaybackDevice(name string) {}
+func (s *MicSink) RecordEnabled() bool           { return false }
+func (s *MicSink) IsRecording() bool             { return false }
+func (s *MicSink) Start()                        {}
+func (s *MicSink) Stop()                         {}
 func (s *MicSink) Feed(pcm []byte) {
 	s.stats.Dropped.Add(1)
 }
@@ -49,6 +53,17 @@ func (s *MicSink) Err() string {
 }
 
 func findVirtualSpeakerName() string { return "" }
+func validateRenderDeviceName(name string) error {
+	return fmt.Errorf("音频设备切换仅支持 Windows（当前 %s）", runtime.GOOS)
+}
+func muteEndpointsExcept(except map[string]bool) (map[string]bool, []string, error) {
+	return nil, nil, fmt.Errorf("本机静音仅支持 Windows（当前 %s）", runtime.GOOS)
+}
+func restoreMutedEndpoints(previous map[string]bool) error { return nil }
+func defaultRenderDeviceID() (string, error)               { return "", fmt.Errorf("仅支持 Windows") }
+func renderDeviceNames() ([]string, error) {
+	return nil, fmt.Errorf("音频设备枚举仅支持 Windows（当前 %s）", runtime.GOOS)
+}
 func listAudioDevices() {
 	fmt.Printf("音频设备仅支持 Windows（当前 %s）\n", runtime.GOOS)
 }

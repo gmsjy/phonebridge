@@ -4,6 +4,7 @@
   const TOKEN_KEY = 'bridge-token';
   const DEVICE_KEY = 'phonebridge.party.device';
   const CALIBRATION_KEY_PREFIX = 'phonebridge.party.calibration.';
+  const LABEL_KEY = 'phonebridge.party.label';
   const PING_INTERVAL_MS = 2000;
   const MAX_RECONNECT_MS = 5000;
   const sync = window.PartySync;
@@ -11,7 +12,9 @@
   const $ = (id) => document.getElementById(id);
   const elements = {
     channel: $('partyChannel'),
+    label: $('partyLabel'),
     deviceId: $('partyDeviceId'),
+    testTone: $('partyTestTone'),
     calibration: $('partyCalibration'),
     calibrationValue: $('partyCalibrationValue'),
     join: $('partyJoin'),
@@ -44,6 +47,7 @@
   let pingTimer = null;
   let pingBurst = [];
   let hiddenAt = 0;
+  let pendingForceJoin = false;
   let wireOpusFrames = 0;
   let wirePCMFrames = 0;
   let decodedOpusFrames = 0;
@@ -83,6 +87,36 @@
     } catch {
       return `phone-${Date.now().toString(36)}`;
     }
+  }
+
+  const channelNames = { mono: '单声道', left: '左声道', right: '右声道' };
+
+  function shortId(id) {
+    const text = String(id || '');
+    if (text.length <= 14) return text;
+    return '…' + (text.split('-').pop() || text).slice(0, 8);
+  }
+
+  function getLabel() {
+    const fromUrl = new URLSearchParams(location.search).get('label');
+    if (fromUrl) return fromUrl.slice(0, 32);
+    try {
+      const saved = localStorage.getItem(LABEL_KEY);
+      if (saved) return saved.slice(0, 32);
+    } catch {}
+    const suffix = elements.deviceId.value.replace(/[^a-zA-Z0-9]/g, '').slice(-4);
+    return suffix ? '手机-' + suffix : '手机';
+  }
+
+  function saveLabel() {
+    const value = elements.label.value.trim().slice(0, 32);
+    try { localStorage.setItem(LABEL_KEY, value); } catch {}
+  }
+
+  function setControlsDisabled(disabled) {
+    elements.channel.disabled = disabled;
+    elements.deviceId.disabled = disabled;
+    elements.label.disabled = disabled;
   }
 
   function clampCalibration(value) {
@@ -170,10 +204,11 @@
       row.className = 'party-device-row';
       const id = document.createElement('span');
       id.className = 'party-device-name';
-      id.textContent = device.id;
+      const isSelf = device.id === elements.deviceId.value.trim();
+      id.textContent = (device.label || shortId(device.id)) + (isSelf ? '（本机）' : '');
       const channel = document.createElement('span');
       channel.className = 'party-channel-badge';
-      channel.textContent = `${device.channel} · ${device.codec || 'pcm'}`;
+      channel.textContent = `${channelNames[device.channel] || device.channel} · ${String(device.codec || 'pcm').toUpperCase()}`;
       row.append(id, channel);
       elements.devices.appendChild(row);
     }
@@ -472,7 +507,7 @@
     }
   }
 
-  function openSocket() {
+  function openSocket(force = false) {
     if (!joined) return;
     const token = readToken();
     if (!token) {
@@ -490,7 +525,9 @@
       deviceId: elements.deviceId.value.trim(),
       channel: elements.channel.value,
       codec: preferredCodec,
+      label: elements.label.value.trim().slice(0, 32),
     });
+    if (force) query.set('force', '1');
     clock.clear();
     clockEstimate = null;
     partyState = null;
@@ -504,36 +541,64 @@
     if (playbackNode) playbackNode.port.postMessage({ type: 'reset', epoch: null });
     setConnection('连接中…', 'connecting');
 
-    socket = new WebSocket(`${protocol}://${location.host}/party?${query.toString()}`);
-    socket.binaryType = 'arraybuffer';
-    socket.onopen = () => {
+    const currentSocket = new WebSocket(`${protocol}://${location.host}/party?${query.toString()}`);
+    socket = currentSocket;
+    currentSocket.binaryType = 'arraybuffer';
+    currentSocket.onopen = () => {
+      if (socket !== currentSocket) return;
       reconnectDelay = 500;
       setConnection('已连接', 'connected');
       setMessage('正在校准时钟，随后按统一时间线播放。');
-      elements.channel.disabled = true;
-      elements.deviceId.disabled = true;
+      setControlsDisabled(true);
+      elements.join.textContent = '退出 Party';
       if (window.PhoneBridgeMode) window.PhoneBridgeMode.claim('party');
       startClockPings();
     };
-    socket.onmessage = handleSocketMessage;
-    socket.onerror = () => {
+    currentSocket.onmessage = (event) => {
+      if (socket !== currentSocket) return;
+      handleSocketMessage(event);
+    };
+    currentSocket.onerror = () => {
+      if (socket !== currentSocket) return;
       setConnection('连接异常', 'error');
     };
-    socket.onclose = () => {
+    currentSocket.onclose = (event) => {
+      if (socket !== currentSocket) return;
       stopClockPings();
       socket = null;
-      elements.channel.disabled = false;
-      elements.deviceId.disabled = false;
+      setControlsDisabled(false);
+      if (event.code === 4000) {
+        const reason = event.reason || '已退出 Party（可能被切换到单机模式）';
+        leave();
+        setConnection('已退出', '');
+        setMessage(reason);
+        return;
+      }
       if (!joined) {
         setConnection('已断开', '');
         return;
       }
-      setConnection('重连中…', 'connecting');
-      reconnectTimer = setTimeout(() => {
-        reconnectTimer = null;
-        openSocket();
-      }, reconnectDelay);
-      reconnectDelay = Math.min(MAX_RECONNECT_MS, reconnectDelay * 2);
+      setConnection('检查占用中…', 'connecting');
+      fetch(`/api/status?token=${encodeURIComponent(readToken())}`, { cache: 'no-store' })
+        .then((resp) => (resp.ok ? resp.json() : null))
+        .catch(() => null)
+        .then((status) => {
+          if (socket || !joined) return;
+          if (!force && status && status.connected) {
+            joined = false;
+            pendingForceJoin = true;
+            elements.join.textContent = '断开单机并加入 Party';
+            setConnection('单机占用中', 'error');
+            setMessage('电脑当前处于单机模式。点击“断开单机并加入 Party”可切换过来。');
+            return;
+          }
+          setConnection('重连中…', 'connecting');
+          reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
+            openSocket(force);
+          }, reconnectDelay);
+          reconnectDelay = Math.min(MAX_RECONNECT_MS, reconnectDelay * 2);
+        });
     };
   }
 
@@ -542,6 +607,8 @@
       leave();
       return;
     }
+    const force = pendingForceJoin;
+    pendingForceJoin = false;
     const token = readToken();
     if (!token) {
       setMessage('缺少令牌，请使用电脑端生成并带 token 的地址。');
@@ -561,7 +628,9 @@
     }
     joined = true;
     elements.join.textContent = '退出 Party';
-    openSocket();
+    saveLabel();
+    if (window.PhoneBridgeMode) window.PhoneBridgeMode.claim('party');
+    openSocket(force);
   }
 
   function leave() {
@@ -578,16 +647,47 @@
     clock.clear();
     clockEstimate = null;
     resetPlayback(null);
+    pendingForceJoin = false;
     elements.join.textContent = '加入 Party';
-    elements.channel.disabled = false;
-    elements.deviceId.disabled = false;
+    setControlsDisabled(false);
     setConnection('未连接', '');
     setMessage('已退出。再次点击加入会重新执行时钟校准。');
     updateMetrics();
     updateDeviceList();
   }
 
+  async function playCalibrationTone() {
+    try {
+      await ensureAudio();
+      if (!audioContext) return;
+      if (audioContext.state === 'suspended') await audioContext.resume();
+      const baseTime = audioContext.currentTime + 0.25 + calibrationMs / 1000;
+      for (let i = 0; i < 3; i += 1) {
+        const startAt = baseTime + i * 0.45;
+        const osc = audioContext.createOscillator();
+        const gain = audioContext.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = 880;
+        gain.gain.setValueAtTime(0.0001, startAt);
+        gain.gain.exponentialRampToValueAtTime(0.28, startAt + 0.01);
+        gain.gain.exponentialRampToValueAtTime(0.0001, startAt + 0.1);
+        osc.connect(gain).connect(audioContext.destination);
+        osc.start(startAt);
+        osc.stop(startAt + 0.12);
+      }
+      setMessage('已按当前补偿值播放 3 声提示音；多台手机一起点时，可听是否同时响起。');
+    } catch (error) {
+      setMessage('播放校准音失败：' + (error.message || error));
+    }
+  }
+
   elements.deviceId.value = getDeviceID();
+  elements.label.value = getLabel();
+  const backLink = document.querySelector('.back');
+  if (backLink) {
+    const token = readToken();
+    backLink.href = token ? '/?token=' + encodeURIComponent(token) : '/';
+  }
   const urlChannel = new URLSearchParams(location.search).get('channel');
   if (urlChannel === 'left' || urlChannel === 'right' || urlChannel === 'mono') {
     elements.channel.value = urlChannel;
@@ -600,15 +700,13 @@
       false,
     );
   });
+  elements.label.addEventListener('change', saveLabel);
   elements.calibration.addEventListener('input', () => {
     calibrationMs = clampCalibration(elements.calibration.value);
     elements.calibrationValue.textContent = `${calibrationMs} ms`;
-    saveCalibration();
-    resetPlayback(
-      partyState && partyState.playing ? partyState.epoch : null,
-      false,
-    );
   });
+  elements.calibration.addEventListener('change', saveCalibration);
+  elements.testTone.addEventListener('click', playCalibrationTone);
   elements.join.addEventListener('click', join);
   elements.pause.addEventListener('click', () => {
     sendJSON({ type: 'party-control', action: 'pause' });

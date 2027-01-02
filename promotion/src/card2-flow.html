@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1080px; height: 820px; overflow: hidden; }
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+    background: radial-gradient(circle at 15% 0%, rgba(52,211,153,.14), transparent 40%), #07110f;
+    color: #eff8f4; padding: 46px 44px;
+  }
+  .eyebrow { color: #6ee7b7; font-size: 15px; font-weight: 700; letter-spacing: 3px; }
+  h2 { font-size: 38px; font-weight: 800; margin-top: 8px; letter-spacing: .5px; }
+  .lead { color: #9bb3aa; font-size: 20px; margin-top: 10px; }
+  .stage { display: grid; grid-template-columns: 300px 352px 300px; gap: 14px; margin-top: 38px; align-items: stretch; }
+  .node {
+    border: 1px solid rgba(173,230,205,.16); border-radius: 26px; padding: 26px 24px;
+    background: rgba(15,31,27,.92); box-shadow: 0 20px 50px rgba(0,0,0,.28);
+  }
+  .icon { width: 58px; height: 58px; border-radius: 16px; background: rgba(110,231,183,.12); display: flex; align-items: center; justify-content: center; font-size: 30px; margin-bottom: 16px; }
+  .node h3 { font-size: 25px; font-weight: 800; }
+  .node .tag { color: #6ee7b7; font-size: 15px; margin-top: 4px; font-weight: 600; }
+  ul { list-style: none; margin-top: 18px; }
+  li { font-size: 16px; color: #c7dcd3; line-height: 1.5; padding: 8px 0; border-top: 1px solid rgba(173,230,205,.09); }
+  .bridge { display: flex; flex-direction: column; justify-content: center; gap: 16px; }
+  .lane { border-radius: 20px; padding: 16px 18px; position: relative; }
+  .lane.down { background: linear-gradient(135deg, rgba(52,211,153,.2), rgba(52,211,153,.06)); border: 1px solid rgba(110,231,183,.4); }
+  .lane.up { background: linear-gradient(135deg, rgba(96,165,250,.2), rgba(96,165,250,.05)); border: 1px solid rgba(96,165,250,.4); }
+  .dir { font-size: 14px; font-weight: 700; letter-spacing: 1px; }
+  .down .dir { color: #6ee7b7; }
+  .up .dir { color: #93c5fd; }
+  .lane .t { font-size: 21px; font-weight: 800; margin-top: 3px; }
+  .lane .s { font-size: 14px; color: #b8cec5; margin-top: 4px; }
+  .arrow { position: absolute; top: 18px; right: 16px; font-size: 28px; font-weight: 800; }
+  .down .arrow { color: #6ee7b7; }
+  .up .arrow { color: #93c5fd; }
+  .ws { text-align: center; font-size: 13px; color: #9bb3aa; padding: 10px 12px; border-radius: 14px; background: rgba(255,255,255,.03); border: 1px dashed rgba(173,230,205,.2); line-height: 1.5; }
+  .feats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-top: 26px; }
+  .feat { background: rgba(20,41,35,.75); border: 1px solid rgba(173,230,205,.12); border-radius: 20px; padding: 20px 20px; }
+  .feat .k { font-size: 22px; font-weight: 800; color: #6ee7b7; }
+  .feat .v { font-size: 15px; color: #b8cec5; margin-top: 6px; line-height: 1.55; }
+</style>
+</head>
+<body>
+  <div class="eyebrow">HOW IT WORKS</div>
+  <h2>一台电脑 + 一部手机，声音双向自由流动</h2>
+  <div class="lead">手机不用装任何 App，不经过公网服务器，音频只在你的局域网里传输</div>
+
+  <div class="stage">
+    <div class="node">
+      <div class="icon">💻</div>
+      <h3>Windows 电脑</h3>
+      <div class="tag">单个 phonebridge.exe</div>
+      <ul>
+        <li>WASAPI 回环采集电脑声音</li>
+        <li>纯 Go 轻量人声降噪 + AGC</li>
+        <li>写入 WAV 录音 / 虚拟声卡</li>
+        <li>可发送系统播放/暂停键</li>
+      </ul>
+    </div>
+
+    <div class="bridge">
+      <div class="lane down">
+        <div class="dir">下行 · 电脑 → 手机</div>
+        <div class="arrow">→</div>
+        <div class="t">电脑声音，手机来放</div>
+        <div class="s">WebRTC · Opus over UDP</div>
+      </div>
+      <div class="lane up">
+        <div class="dir">上行 · 手机 → 电脑</div>
+        <div class="arrow">←</div>
+        <div class="t">手机麦克风，电脑来用</div>
+        <div class="s">录音存档 · 注入会议软件</div>
+      </div>
+      <div class="ws">WSS 负责信令、状态与媒体控制<br>WebRTC 异常时自动回退 WSS 不中断</div>
+    </div>
+
+    <div class="node">
+      <div class="icon">📱</div>
+      <h3>手机浏览器</h3>
+      <div class="tag">扫码即用 · 可装为 PWA</div>
+      <ul>
+        <li>手机扬声器 / 蓝牙耳机播放</li>
+        <li>内置 / 耳机 / 蓝牙麦克风采集</li>
+        <li>音量调节与播放暂停遥控</li>
+        <li>支持 iOS Safari 与安卓 Chrome</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="feats">
+    <div class="feat"><div class="k">零安装</div><div class="v">网页内嵌在 exe 里，手机扫码打开就能连</div></div>
+    <div class="feat"><div class="k">全双工</div><div class="v">播放与麦克风可同时开启，支持通话 AEC</div></div>
+    <div class="feat"><div class="k">抗弱网</div><div class="v">NACK 重传 + NetEq + 重排与 PLC 丢包补偿</div></div>
+    <div class="feat"><div class="k">重隐私</div><div class="v">TLS 加密 + 随机配对令牌，不依赖云服务器</div></div>
+  </div>
+</body>
+</html>

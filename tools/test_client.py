@@ -74,6 +74,22 @@ async def run(token: str, port: int, seconds: float) -> int:
         mic_ch = cfg["micChannels"]
         print(f"[3] 配置 OK：{sr}Hz {ch}声道 {frame_frames}帧/包 麦克风{mic_ch}声道")
 
+        # 按需启停：仅连 WebSocket 不应自动采集/录音，显式打开方向开关
+        await asyncio.sleep(0.3)
+        async with session.get(
+            f"{base}/api/status", ssl=ctx, headers={"X-Bridge-Token": token}
+        ) as resp:
+            idle_status = await resp.json()
+            if idle_status.get("speakerActive") or idle_status.get("micActive"):
+                failures.append(f"未开启方向时采集已自动启动：{idle_status}")
+            else:
+                print("[3] 仅连接未启动采集 OK")
+
+        await ws.send_json({"type": "speaker", "enabled": True})
+        await ws.send_json({"type": "mic", "enabled": True})
+        await ws.send_json({"type": "record", "enabled": True})
+        await asyncio.sleep(0.5)
+
         # ---- 3b. 单连接互斥 ----
         try:
             second = await session.ws_connect(
@@ -135,20 +151,35 @@ async def run(token: str, port: int, seconds: float) -> int:
         print(f"[4] 收到电脑声音 {received} 帧，峰值 {peak:.4f}")
         print(f"[5] 已上传麦克风 {sent} 帧")
 
-        await ws.close()
-
-        # ---- 6. 状态接口 ----
+        # ---- 6. 状态接口（在连接内读取活动采集/落点统计） ----
         async with session.get(
             f"{base}/api/status", ssl=ctx, headers={"X-Bridge-Token": token}
         ) as resp:
             status = await resp.json()
             print(f"[6] 状态：{json.dumps(status, ensure_ascii=False)}")
+            if not status.get("speakerActive") or not status.get("micActive"):
+                failures.append(f"开启方向后状态未生效：{status}")
             if status.get("micFrames", 0) < sent:
                 failures.append(
                     f"电脑端收到的麦克风帧数不足：{status.get('micFrames')} < {sent}"
                 )
             if status.get("captureError"):
                 failures.append(f"采集错误：{status['captureError']}")
+
+        # 关闭麦克风方向后应立即停止落点与录音文件写入
+        await ws.send_json({"type": "mic", "enabled": False})
+        await ws.send_json({"type": "speaker", "enabled": False})
+        await asyncio.sleep(0.4)
+        async with session.get(
+            f"{base}/api/status", ssl=ctx, headers={"X-Bridge-Token": token}
+        ) as resp:
+            stopped = await resp.json()
+            if stopped.get("speakerActive") or stopped.get("micActive"):
+                failures.append(f"关闭方向后仍在采集：{stopped}")
+            else:
+                print("[6] 关闭方向后采集与麦克风落点停止 OK")
+
+        await ws.close()
 
     # ---- 7. 录音文件 ----
     rec = status.get("recordFile")

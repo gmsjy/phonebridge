@@ -73,7 +73,7 @@ func TestMicSinkRetriesUntilVirtualDeviceAppears(t *testing.T) {
 
 	sink.Start()
 	waitFor(t, time.Second, func() bool {
-		return attempts.Load() >= 3 && sink.Err() == "" && strings.Contains(sink.Label(), "虚拟声卡")
+		return attempts.Load() >= 3 && sink.Err() == "" && strings.Contains(sink.Label(), "接入设备")
 	}, "virtual playback did not recover after the device appeared")
 
 	sink.Stop()

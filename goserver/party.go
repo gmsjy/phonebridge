@@ -71,6 +71,7 @@ type partyHubConfig struct {
 
 type partyDeviceInfo struct {
 	ID      string `json:"id"`
+	Label   string `json:"label,omitempty"`
 	Channel string `json:"channel"`
 	Codec   string `json:"codec"`
 }
@@ -103,6 +104,7 @@ type partyPeer interface {
 
 type partyDevice struct {
 	id        string
+	label     string
 	channel   string
 	codec     string
 	remote    string
@@ -255,6 +257,7 @@ func (d *partyDevice) stop() {
 type PartyHub struct {
 	token          string
 	speakerName    string
+	speakerNames   *atomic.Value
 	clock          partyClock
 	captureFactory partyCaptureFactory
 	leadMS         float64
@@ -288,15 +291,18 @@ func newPartyHub(config partyHubConfig) *PartyHub {
 	if config.stateInterval <= 0 {
 		config.stateInterval = partyDefaultStateTick
 	}
+	speakerNames := &atomic.Value{}
+	speakerNames.Store(config.speakerName)
 	if config.captureFactory == nil {
-		speakerName := config.speakerName
 		config.captureFactory = func(callback func([]byte)) partyCapture {
+			speakerName, _ := speakerNames.Load().(string)
 			return NewSpeakerCapture(callback, speakerName)
 		}
 	}
 	return &PartyHub{
 		token:          config.token,
 		speakerName:    config.speakerName,
+		speakerNames:   speakerNames,
 		clock:          config.clock,
 		captureFactory: config.captureFactory,
 		leadMS:         config.leadMS,
@@ -318,6 +324,95 @@ func normalizePartyChannel(channel string) string {
 	default:
 		return "mono"
 	}
+}
+
+func sanitizePartyLabel(label string) string {
+	label = strings.TrimSpace(label)
+	runes := make([]rune, 0, 32)
+	for _, r := range label {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		runes = append(runes, r)
+		if len(runes) >= 32 {
+			break
+		}
+	}
+	return string(runes)
+}
+
+func (h *PartyHub) setSpeakerName(name string) {
+	if h.speakerNames != nil {
+		h.speakerNames.Store(name)
+	}
+
+	h.captureLifecycleMu.Lock()
+	defer h.captureLifecycleMu.Unlock()
+	h.mu.Lock()
+	if h.capture == nil || len(h.devices) == 0 || h.closed {
+		h.mu.Unlock()
+		return
+	}
+	oldCapture := h.capture
+	h.captureGeneration++
+	generation := h.captureGeneration
+	capture := h.captureFactory(func(pcm []byte) {
+		h.handleCapturedPCM(generation, pcm)
+	})
+	h.capture = capture
+	h.mu.Unlock()
+
+	oldCapture.Stop()
+	capture.Start()
+}
+
+func (h *PartyHub) stopAllDevices() {
+	h.captureLifecycleMu.Lock()
+	defer h.captureLifecycleMu.Unlock()
+
+	h.mu.Lock()
+	if len(h.devices) == 0 {
+		h.mu.Unlock()
+		return
+	}
+	devices := make([]*partyDevice, 0, len(h.devices))
+	for _, device := range h.devices {
+		devices = append(devices, device)
+	}
+	h.devices = make(map[string]*partyDevice)
+	var capture partyCapture
+	if h.capture != nil {
+		capture = h.capture
+		h.capture = nil
+		h.captureGeneration++
+		h.opusEncoders = make(map[byte]*opus.Encoder)
+	}
+	h.mu.Unlock()
+
+	for _, device := range devices {
+		device.stop()
+	}
+	if capture != nil {
+		capture.Stop()
+	}
+}
+
+func (h *PartyHub) kickAllDevices(reason string) {
+	h.mu.Lock()
+	devices := make([]*partyDevice, 0, len(h.devices))
+	for _, device := range h.devices {
+		devices = append(devices, device)
+	}
+	h.mu.Unlock()
+	deadline := time.Now().Add(time.Second)
+	for _, device := range devices {
+		_ = device.peer.WriteControl(
+			websocket.CloseMessage,
+			websocket.FormatCloseMessage(4000, reason),
+			deadline,
+		)
+	}
+	h.stopAllDevices()
 }
 
 func normalizePartyCodec(codec string) string {
@@ -472,6 +567,7 @@ func (h *PartyHub) stateLocked(nowMS float64) partyStateMessage {
 	for _, device := range h.devices {
 		devices = append(devices, partyDeviceInfo{
 			ID:      device.id,
+			Label:   device.label,
 			Channel: device.channel,
 			Codec:   device.codec,
 		})
@@ -800,6 +896,7 @@ func (h *PartyHub) status() map[string]any {
 	for _, device := range h.devices {
 		devices = append(devices, map[string]any{
 			"id":            device.id,
+			"label":         device.label,
 			"channel":       device.channel,
 			"codec":         device.codec,
 			"remote":        device.remote,
@@ -906,6 +1003,7 @@ func (h *PartyHub) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		conn,
 	)
 	device.codec = normalizePartyCodec(r.URL.Query().Get("codec"))
+	device.label = sanitizePartyLabel(r.URL.Query().Get("label"))
 	if _, err := h.addDevice(device); err != nil {
 		data, _ := json.Marshal(map[string]any{
 			"type":    "party-error",
@@ -987,6 +1085,16 @@ func (h *PartyHub) setDeviceCodec(device *partyDevice, requested string) string 
 		h.broadcastStateLocked()
 	}
 	return codec
+}
+
+func (h *PartyHub) deviceCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.devices)
+}
+
+func (h *PartyHub) executeHostControl(action string) (bool, string) {
+	return h.executePartyControl(&partyDevice{host: true}, action)
 }
 
 func (h *PartyHub) canAcceptDevice(deviceID string) bool {

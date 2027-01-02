@@ -1,0 +1,151 @@
+/* 音频桥统一 UI 设计系统
+ * 供手机主页（/）、Party 页（/party）和电脑状态页（/setup）共同引用。
+ * 各页面内联样式只保留自身布局规则，公共令牌与组件外观以此文件为准。
+ */
+
+:root {
+  color-scheme: dark;
+  --bg: #07110f;
+  --bg-2: #0b1a17;
+  --surface: rgba(15, 31, 27, .88);
+  --surface-solid: #0f1f1b;
+  --surface-soft: #142923;
+  --surface-2: #142923;
+  --surface-input: #0a1915;
+  --line: rgba(173, 230, 205, .14);
+  --line-strong: rgba(173, 230, 205, .24);
+  --text: #eff8f4;
+  --dim: #9bb3aa;
+  --muted: #7c978d;
+  --accent: #6ee7b7;
+  --accent-2: #34d399;
+  --accent-ink: #05251b;
+  --ok: #6ee7b7;
+  --warn: #fbbf24;
+  --bad: #fb7185;
+  --radius-xl: 24px;
+  --radius-lg: 18px;
+  --radius-md: 14px;
+  --radius-sm: 12px;
+  --radius-pill: 999px;
+  --shadow-card: 0 20px 48px rgba(0, 0, 0, .26);
+  --shadow-soft: 0 10px 28px rgba(0, 0, 0, .2);
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+}
+
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+html { background: var(--bg); }
+
+body {
+  background:
+    radial-gradient(circle at 12% -10%, rgba(52, 211, 153, .15), transparent 34%),
+    radial-gradient(circle at 100% 0%, rgba(96, 165, 250, .07), transparent 32%),
+    var(--bg);
+  background-attachment: fixed;
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+button, input, select { font: inherit; }
+button { cursor: pointer; }
+button:disabled, select:disabled, input:disabled { cursor: not-allowed; opacity: .5; }
+
+button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible, summary:focus-visible {
+  outline: 2px solid rgba(110, 231, 183, .55);
+  outline-offset: 2px;
+}
+
+/* ---------- 顶栏与品牌（三页同一结构） ---------- */
+.app-header, .page-head, .top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.brand-logo {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-sm);
+  display: block;
+  flex: none;
+  box-shadow: 0 8px 20px rgba(52, 211, 153, .2);
+}
+
+.brand-copy { min-width: 0; }
+
+.brand-title {
+  font-size: 18px;
+  font-weight: 750;
+  line-height: 1.25;
+  letter-spacing: .01em;
+  color: var(--text);
+  margin: 0;
+}
+
+.brand-sub {
+  color: var(--dim);
+  font-size: 12px;
+  margin-top: 3px;
+  line-height: 1.4;
+}
+
+.header-status, .page-status, .state-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line);
+  background: rgba(9, 24, 20, .78);
+  color: var(--dim);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.dot, .header-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex: none;
+}
+.dot.on, .header-dot.on { background: var(--accent); box-shadow: 0 0 10px rgba(110, 231, 183, .7); }
+.dot.warn, .header-dot.warn { background: var(--warn); }
+.dot.bad, .header-dot.bad { background: var(--bad); }
+
+/* ---------- 卡片与按钮基线 ---------- */
+.card, .connect-card, .feature-card {
+  border-radius: var(--radius-xl);
+}
+
+input[type="text"], select {
+  border-radius: var(--radius-sm);
+  border-color: var(--line-strong);
+  background-color: var(--surface-input);
+  color: var(--text);
+  outline: none;
+}
+
+input[type="text"]:focus, select:focus {
+  border-color: rgba(110, 231, 183, .65);
+}
+
+input[type="range"] { accent-color: var(--accent-2); }
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; }
+}

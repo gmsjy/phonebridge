@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PhoneBridge 公众号排版预览</title>
+<style>
+  body { margin: 0; background: #eef2f0; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  .ops-panel { max-width: 677px; margin: 20px auto 0; background: #ffffff; border-radius: 14px; padding: 18px 22px; box-shadow: 0 4px 20px rgba(0,0,0,.06); color: #2c3e35; }
+  .ops-panel h3 { margin: 0 0 10px; font-size: 17px; }
+  .ops-panel p, .ops-panel li { font-size: 14px; line-height: 1.7; color: #52635b; }
+  .ops-panel ul { margin: 6px 0 12px; padding-left: 20px; }
+  .ops-panel button { background: #10b981; color: #fff; border: 0; padding: 11px 20px; border-radius: 8px; font-size: 15px; font-weight: 700; cursor: pointer; margin-right: 10px; }
+  .ops-panel .ghost { background: #e6f7f0; color: #047857; }
+  .page { max-width: 677px; margin: 16px auto 40px; background: #ffffff; padding: 28px 22px 36px; box-shadow: 0 6px 28px rgba(0,0,0,.06); }
+  @media (max-width: 720px) { .ops-panel, .page { margin-left: 8px; margin-right: 8px; } }
+</style>
+</head>
+<body>
+
+<div class="ops-panel">
+  <h3>公众号发布小助手（此卡片不会包含在复制内容中）</h3>
+  <ul>
+    <li><b>推荐标题：</b>不用装 App！这个开源小工具，把手机变成电脑的无线音箱和麦克风</li>
+    <li><b>分享摘要：</b>手机不用装 App，电脑只需一个 exe：扫码把声音串到手机，也能把手机麦克风接进会议和录音，还能让 4 台旧手机同步放歌。</li>
+    <li><b>封面设置：</b>在公众号后台上传 <code>images/01-封面图.png</code>（已是 2.35:1 头条比例）。</li>
+    <li><b>阅读原文：</b>建议在公众号后台底部把「原文链接」设为 <code>https://github.com/gmsjy/phonebridge</code>。</li>
+    <li>点击下面「一键复制正文」后，直接到公众号编辑器 Ctrl+V 粘贴。若个别图片因浏览器本地路径限制未自动上传，请按文中位置从 <code>images/</code> 文件夹手动拖入替换即可。</li>
+  </ul>
+  <button id="copyBtn" onclick="copyArticle()">一键复制正文</button>
+  <button class="ghost" onclick="selectArticle()">仅选中正文</button>
+  <span id="copyTip" style="font-size:13px;color:#047857;margin-left:8px;"></span>
+</div>
+
+<div class="page">
+<section id="article" style="font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;color:#2b3330;font-size:16px;line-height:1.8;letter-spacing:.3px;">
+
+  <h1 style="font-size:23px;line-height:1.4;font-weight:800;color:#14231d;margin:4px 0 18px;">不用装 App！这个开源小工具，把手机变成电脑的无线音箱和麦克风</h1>
+
+  <p style="margin:0 0 16px;">深夜在电脑上看球、追剧，音箱外放怕吵到家人，蓝牙耳机偏偏又没电了；或者开会开到一半，电脑麦克风突然“电流麦”、没声音，手边只有一部手机。</p>
+
+  <p style="margin:0 0 16px;">这时候你需要的，可能不是再买一根音频线，也不是去应用商店装一个臃肿的客户端，而是<strong style="color:#059669;">直接让手机浏览器临时“接管”电脑的音频输入和输出</strong>。</p>
+
+  <p style="margin:0 0 16px;">最近开源的一个项目 <strong>PhoneBridge（音频桥）</strong>，干的就是这件事：</p>
+
+  <blockquote style="margin:0 0 20px;padding:14px 18px;background:#f0fbf6;border-left:4px solid #10b981;border-radius:0 10px 10px 0;color:#14532d;font-size:16px;">
+    电脑端只运行一个 <code style="font-family:Consolas,monospace;background:#dcf5e9;padding:1px 6px;border-radius:4px;">phonebridge.exe</code>，手机端不用装任何 App，扫个二维码，手机就能变成电脑的<strong>无线音箱</strong>和<strong>麦克风</strong>。
+  </blockquote>
+
+  <p style="margin:0 0 16px;">项目采用 MIT 许可证开源，界面清爽、全中文，而且所有音频都在你自己的局域网里跑，不经过任何第三方云服务器。</p>
+
+  <p style="margin:0 0 20px;padding:12px 14px;background:#f6f8fa;border-radius:8px;font-size:14px;color:#57606a;word-break:break-all;">项目地址：<strong style="color:#059669;">https://github.com/gmsjy/phonebridge</strong>（也可点击文末「阅读原文」直达）</p>
+
+  <p style="margin:0 0 6px;"><img src="images/01-封面图.png" alt="PhoneBridge 封面主视觉" style="width:100%;display:block;border-radius:12px;margin:0;"></p>
+  <p style="margin:0 0 28px;text-align:center;font-size:13px;color:#8a9690;">电脑一个 exe，手机扫码即用</p>
+
+  <h2 style="font-size:20px;line-height:1.45;font-weight:800;color:#14231d;margin:30px 0 16px;padding-left:12px;border-left:4px solid #10b981;">一、它到底做了什么：一根“无线双向音频线”</h2>
+
+  <p style="margin:0 0 16px;">用一句话概括 PhoneBridge：<strong>它把电脑的播放设备和手机的扬声器连起来，也把手机的麦克风和电脑的声音输入连起来，而且两个方向可以同时工作（全双工）。</strong></p>
+
+  <p style="margin:0 0 6px;"><img src="images/02-双向音频原理图.png" alt="双向音频原理图" style="width:100%;display:block;border-radius:12px;margin:0;"></p>
+  <p style="margin:0 0 20px;text-align:center;font-size:13px;color:#8a9690;">下行电脑声音到手机，上行手机麦克风回电脑，互不耽误</p>
+
+  <ul style="margin:0 0 18px;padding-left:22px;">
+    <li style="margin-bottom:10px;"><strong style="color:#059669;">手机当无线音箱：</strong>电脑系统正在播放的音乐、视频、游戏背景声，会被 Windows WASAPI 回环采集，实时推送到手机扬声器（也可以继续走蓝牙耳机或有线耳机输出）。</li>
+    <li style="margin-bottom:10px;"><strong style="color:#059669;">手机当电脑麦克风：</strong>手机麦克风采集到的声音传回电脑，可以直接<strong>保存为 WAV 录音文件</strong>，也可以写入 <strong>VB-Cable 虚拟声卡</strong>，让微信、QQ、腾讯会议、直播软件把手机当成正常麦克风用。</li>
+    <li style="margin-bottom:10px;"><strong style="color:#059669;">优先 WebRTC/UDP，失败自动回退：</strong>默认优先走 WebRTC 承载的 Opus 音频流；如果遇到 UDP 被拦截、浏览器不支持或网络协商失败，会自动回退到加密 WebSocket（WSS）上的 Opus/PCM 传输，不需要手动刷新页面。</li>
+    <li style="margin-bottom:10px;"><strong style="color:#059669;">网页直接内嵌在 exe 里：</strong>电脑端是 Go 写的单文件服务，HTML、JS、图标和音频资源全部打包进了可执行文件，拷到另一台 Windows 电脑上也能直接跑。</li>
+  </ul>
+
+  <h2 style="font-size:20px;line-height:1.45;font-weight:800;color:#14231d;margin:30px 0 16px;padding-left:12px;border-left:4px solid #10b981;">二、好听，也扛得住弱网：不躲丢包问题，直接亮实测</h2>
+
+  <p style="margin:0 0 16px;">做局域网音频串流，最怕的不是平时能不能响，而是网络稍微抖一下，声音就开始“积压—延迟越来越大—断续”。</p>
+
+  <p style="margin:0 0 12px;">PhoneBridge 在传输层下了不少硬功夫：</p>
+
+  <ul style="margin:0 0 18px;padding-left:22px;">
+    <li style="margin-bottom:10px;"><strong>WebRTC + Opus 主路径</strong>：电脑到手机是 48 kHz 立体声 Opus（目标约 96 kbps），手机到电脑约束在 48 kbps。换算成带宽，Opus 大约只要 <strong>12 kB/s（下行）+ 6 kB/s（上行）</strong>，而未压缩 PCM 分别要约 192 kB/s 和 96 kB/s，弱 Wi-Fi 下压力小得多。</li>
+    <li style="margin-bottom:10px;"><strong>针对丢包的全套缓冲与恢复</strong>：显式开启 NACK 重传（连 Pion 默认只给视频开 NACK 这个坑都专门处理了），电脑到手机交给浏览器原生 NetEq 做抖动缓冲，手机到电脑在服务端做 <strong>40 ms 有界重排 + 最多 3 帧 PLC/FEC 补偿</strong>。既不让缺失的帧无限等下去，也不会因为一次卡顿叠出几百毫秒的假声音。</li>
+    <li style="margin-bottom:10px;"><strong>队列有界，宁可丢旧帧也不攒延迟</strong>：回退链路和内部处理队列都设了上限，弱网恢复后不会听到“几秒前的声音回放”。</li>
+  </ul>
+
+  <p style="margin:0 0 16px;">在项目的弱网实测中，测试环境使用真实 Windows 音频设备、VB-Cable、Edge 159 浏览器，并用 Clumsy 在 UDP 双向各注入 <strong>10% 丢包</strong>。结果如下：</p>
+
+  <p style="margin:0 0 6px;"><img src="images/05-弱网实测对比.png" alt="10%丢包实测对比图" style="width:100%;display:block;border-radius:12px;margin:0;"></p>
+  <p style="margin:0 0 18px;text-align:center;font-size:13px;color:#8a9690;">10% 双向 UDP 丢包下，WSS/TCP 与 WebRTC/UDP 延迟对比</p>
+
+  <ul style="margin:0 0 18px;padding-left:22px;">
+    <li style="margin-bottom:10px;"><strong>电脑 → 手机</strong>：延迟 P50 从旧 WSS/TCP 路径的 273.7 ms 降到 <strong style="color:#059669;">212.6 ms</strong>，最大延迟从 284.2 ms 降到 232.3 ms。</li>
+    <li style="margin-bottom:10px;"><strong>手机 → 电脑（麦克风）</strong>：P95 尾延迟从 <strong style="color:#059669;">372.5 ms 降到 169.8 ms（降低约 54%）</strong>，最大延迟从 409.7 ms 降到 175.0 ms，且 14 个测试脉冲全部到达、解码错误为 0。</li>
+    <li style="margin-bottom:10px;">无丢包时，端到端 P50 延迟约为电脑到手机 <strong>195 ms</strong>、手机到电脑写入 WAV <strong>126 ms</strong>。</li>
+  </ul>
+
+  <blockquote style="margin:0 0 20px;padding:14px 18px;background:#fffbeb;border-left:4px solid #f59e0b;border-radius:0 10px 10px 0;color:#78350f;font-size:15px;">
+    <strong>作者也很坦诚地注明了测试边界</strong>：这组数据来自真实电脑声卡、真实浏览器和本地 UDP 包级丢包测试，并不是安卓/iOS 手机真机在不同 Wi-Fi 射频环境下的测试值。日常使用还会受 Wi-Fi 信号、路由器和手机省电策略影响。这种“亮数据也亮边界”的态度，比单纯喊“零延迟”靠谱得多。
+  </blockquote>
+
+  <h2 style="font-size:20px;line-height:1.45;font-weight:800;color:#14231d;margin:30px 0 16px;padding-left:12px;border-left:4px solid #10b981;">三、不止“听个响”，这些细节也很戳人</h2>
+
+  <h3 style="font-size:18px;font-weight:800;color:#0f3d2e;margin:22px 0 10px;">1. 电脑端统一降噪，不把手机算力榨干</h3>
+  <p style="margin:0 0 16px;">手机麦克风的声音回到电脑后，会统一经过纯 Go 实现的轻量降噪链路：90 Hz 高通滤波、谱 Wiener 降噪、后置 AGC 音量归一和软限幅，最后再写入 WAV 或虚拟声卡。算法本身只增加约 10.7 ms 延迟，不需要 CGO 或额外模型文件。</p>
+  <p style="margin:0 0 16px;">如果你开了手机浏览器自带的“智能降噪”，程序还会<strong>自动把电脑端降噪强度调低</strong>，避免两边一起降噪把人声削得又薄又尖。开会嫌环境吵就调高强度，录乐器或追求原汁原味就用 <code style="font-family:Consolas,monospace;background:#f1f5f4;padding:1px 5px;border-radius:4px;">--no-denoise</code> 关掉。</p>
+
+  <h3 style="font-size:18px;font-weight:800;color:#0f3d2e;margin:22px 0 10px;">2. 最多 4 台手机开 Party，旧手机组“多声道”</h3>
+  <p style="margin:0 0 12px;">单机模式同一时间服务一部手机，避免多路争抢；想玩点花的，可以切到 <strong>Party Mode（多设备同步播放）</strong>：</p>
+  <ul style="margin:0 0 16px;padding-left:22px;">
+    <li style="margin-bottom:9px;">最多 <strong style="color:#059669;">4 台手机</strong>同时加入播放组，每台可以自选<strong>单声道（左右混合）、左声道或右声道</strong>。</li>
+    <li style="margin-bottom:9px;">两部旧手机分别放左右声道，立刻拼出一对简易“立体声音箱”；四台手机摆房间四角，聚会背景音氛围直接拉满。</li>
+    <li style="margin-bottom:9px;">服务端统一打时间锚点，前端用 AudioWorklet 按计划时刻播放；每台手机还有独立的“本机延迟补偿”滑块和 <strong>3 声校准音</strong>，用来对齐不同手机扬声器或蓝牙耳机之间的硬件延迟差异。</li>
+    <li style="margin-bottom:9px;">为防止误操作，单机模式和 Party 模式默认互斥，切换时页面会明确提示并一键接管，不会两边互抢死循环。</li>
+  </ul>
+
+  <p style="margin:0 0 6px;"><img src="images/03-手机端真实界面.png" alt="手机端主页与 Party 页真实界面" style="width:100%;display:block;border-radius:12px;margin:0;"></p>
+  <p style="margin:0 0 20px;text-align:center;font-size:13px;color:#8a9690;">左：单机主页（音箱 + 麦克风）｜右：Party Mode 多设备同步页</p>
+
+  <h3 style="font-size:18px;font-weight:800;color:#0f3d2e;margin:22px 0 10px;">3. 手机遥控电脑，还支持 USB 网络共享兜底</h3>
+  <ul style="margin:0 0 18px;padding-left:22px;">
+    <li style="margin-bottom:10px;"><strong>播放 / 暂停</strong>：直接向电脑发送系统媒体键，躺在沙发上也能暂停电脑上的播放器。</li>
+    <li style="margin-bottom:10px;"><strong>录音随时启停</strong>：麦克风说话过程中，可以单独开关“保存到电脑文件”，不会打断会议里的麦克风上行，录音文件自动按时间命名存到电脑目录。</li>
+    <li style="margin-bottom:10px;"><strong>Wi-Fi 不稳就走 USB 线</strong>：支持识别手机 <strong>USB 网络共享</strong> 网卡并优先展示对应地址，没有好路由器、或者 Wi-Fi 干扰严重时，插根数据线就能换一条更稳的物理链路（协议不变，延迟更可控）。</li>
+    <li style="margin-bottom:10px;"><strong>可添加到主屏幕（PWA）</strong>：配对令牌记住后，下次从桌面图标点开就能自动连接。</li>
+  </ul>
+
+  <h2 style="font-size:20px;line-height:1.45;font-weight:800;color:#14231d;margin:30px 0 16px;padding-left:12px;border-left:4px solid #10b981;">四、3 分钟上手：从双击 exe 到手机出声</h2>
+
+  <div style="background:#f4faf7;border-radius:12px;padding:14px 18px;margin:0 0 18px;border:1px solid #dff2e8;">
+    <p style="margin:0 0 6px;font-weight:700;color:#0f3d2e;">准备条件</p>
+    <p style="margin:0 0 4px;font-size:15px;">• 电脑：<strong>Windows 10 及以上</strong>（电脑端音频采集、虚拟声卡和媒体键目前仅支持 Windows）。</p>
+    <p style="margin:0 0 4px;font-size:15px;">• 手机：安卓 Chrome / Edge，或 iOS Safari 14.5+，与电脑处于<strong>同一个局域网</strong>。</p>
+    <p style="margin:0;font-size:15px;">• 虚拟麦克风（可选）：想让会议软件识别手机麦克风，需另装免费的 VB-Cable。</p>
+  </div>
+
+  <p style="margin:0 0 10px;"><strong>第一步：启动电脑端</strong></p>
+  <p style="margin:0 0 10px;">有 Go 1.24+ 环境的话，克隆仓库后直接运行一键脚本（首次添加防火墙规则建议用管理员终端）：</p>
+  <pre style="margin:0 0 16px;padding:14px 16px;background:#0f1f1b;color:#6ee7b7;border-radius:10px;font-size:13px;line-height:1.65;font-family:Consolas,'Courier New',monospace;white-space:pre-wrap;word-break:break-all;overflow-x:auto;">git clone https://github.com/gmsjy/phonebridge.git
+cd phonebridge
+.\tools\start-go.bat</pre>
+  <p style="margin:0 0 10px;">也可以先执行 <code style="font-family:Consolas,monospace;background:#f1f5f4;padding:1px 5px;border-radius:4px;">.\tools\build-go.bat</code> 构建出 <code style="font-family:Consolas,monospace;background:#f1f5f4;padding:1px 5px;border-radius:4px;">dist\phonebridge.exe</code>，之后只需要拷这一个 exe 到电脑上运行：</p>
+  <pre style="margin:0 0 16px;padding:14px 16px;background:#0f1f1b;color:#6ee7b7;border-radius:10px;font-size:13px;line-height:1.65;font-family:Consolas,'Courier New',monospace;white-space:pre-wrap;word-break:break-all;overflow-x:auto;">.\phonebridge.exe --port 8443</pre>
+  <p style="margin:0 0 18px;">脚本或程序启动时会自动生成本地自签 HTTPS 证书、随机配对令牌，并打印连接地址和二维码。默认会尝试放行 TCP 8443 与 WebRTC UDP 50000–50100 端口。</p>
+
+  <p style="margin:0 0 10px;"><strong>第二步：电脑打开状态页，手机扫码</strong></p>
+  <ol style="margin:0 0 18px;padding-left:22px;">
+    <li style="margin-bottom:8px;">电脑浏览器打开 <code style="font-family:Consolas,monospace;background:#f1f5f4;padding:1px 5px;border-radius:4px;">https://localhost:8443/setup</code>，左边选「单机音箱 / 麦克风」二维码，右边是实时状态面板。</li>
+    <li style="margin-bottom:8px;">用手机相机或浏览器扫码。</li>
+    <li style="margin-bottom:8px;"><strong>第一次打开会提示证书不受信任</strong>——这是程序使用自签 HTTPS 证书的正常现象（手机浏览器必须处于 HTTPS 安全上下文才允许调用麦克风权限）：安卓 Chrome 点「高级 → 继续前往」，iOS Safari 点「显示详细信息 → 访问此网站」。</li>
+    <li style="margin-bottom:8px;">进入页面后点 <strong style="color:#059669;">「开始播放」</strong> 听电脑声音，或点 <strong style="color:#059669;">「开始说话」</strong> 用手机当麦克风。没连接时直接点这两个按钮也会自动连上并开启对应方向。</li>
+  </ol>
+
+  <p style="margin:0 0 6px;"><img src="images/04-电脑端扫码页.png" alt="电脑端扫码与状态页" style="width:100%;display:block;border-radius:12px;margin:0;"></p>
+  <p style="margin:0 0 20px;text-align:center;font-size:13px;color:#8a9690;">注：截图二维码与令牌来自临时本地演示环境，仅作界面示意，请扫描你自己电脑生成的二维码</p>
+
+  <p style="margin:0 0 10px;"><strong>进阶：接进会议或语音软件</strong></p>
+  <ol style="margin:0 0 18px;padding-left:22px;">
+    <li style="margin-bottom:8px;">安装 VB-Cable 并启动 PhoneBridge（程序会自动检测 <code style="font-family:Consolas,monospace;background:#f1f5f4;padding:1px 5px;border-radius:4px;">CABLE Input</code>）。</li>
+    <li style="margin-bottom:8px;">手机端点「开始说话」，如果只想进会议软件、不想在电脑存录音，把「录音保存到电脑文件」关掉即可。</li>
+    <li style="margin-bottom:8px;">在会议软件的麦克风设置里选择 <strong><code style="font-family:Consolas,monospace;background:#e6f7f0;color:#047857;padding:1px 6px;border-radius:4px;">CABLE Output</code></strong>。方向别记反：PhoneBridge 写入播放端 CABLE Input，其他软件读取录音端 CABLE Output。</li>
+  </ol>
+
+  <h2 style="font-size:20px;line-height:1.45;font-weight:800;color:#14231d;margin:30px 0 16px;padding-left:12px;border-left:4px solid #10b981;">五、坦诚说说它的“不适合”</h2>
+
+  <p style="margin:0 0 12px;">任何工具都有边界，这几条提前知道，能少踩不少坑：</p>
+  <ul style="margin:0 0 18px;padding-left:22px;">
+    <li style="margin-bottom:10px;"><strong>别拿它打音游或监听乐器</strong>：百毫秒级的无线链路延迟，听歌、看剧、开会辅助很香，但节奏游戏、电子琴实时监听还是老老实实用有线。</li>
+    <li style="margin-bottom:10px;"><strong>电脑音箱不会自动静音</strong>：WASAPI 回环采集不会关掉电脑本身的声音，本机音箱和手机同时外放会有时间差。想安静用耳机听，可以在 /setup 或 Windows 声音设置里调低本机音箱音量。</li>
+    <li style="margin-bottom:10px;"><strong>全双工同时外放和说话要注意回声</strong>：为了保音质，回声消除（AEC）默认是关的。如果需要一边用手机放电脑声音、一边对着手机说话，建议戴耳机，或在手机页面打开「通话回声消除」。</li>
+    <li style="margin-bottom:10px;"><strong>用手机麦克风时要保持页面在前台</strong>：受浏览器系统策略限制，采集麦克风时程序会尽量保持屏幕常亮，但不要切后台或锁屏；仅播放声音时的锁屏续航表现也取决于各手机品牌的后台策略。</li>
+    <li style="margin-bottom:10px;"><strong>只在可信局域网里用</strong>：程序没有公网穿透，也不提供受信任 CA 证书。请勿把 8443 端口映射到公网，也不要在不可信的公共网络里运行。</li>
+  </ul>
+
+  <h2 style="font-size:20px;line-height:1.45;font-weight:800;color:#14231d;margin:30px 0 16px;padding-left:12px;border-left:4px solid #10b981;">写在最后</h2>
+
+  <p style="margin:0 0 16px;">PhoneBridge 最打动人的地方，是它把一件原本需要装驱动、装 App、配路由的事儿，收敛成了<strong style="color:#059669;">“电脑一个 exe，手机一次扫码”</strong>。</p>
+
+  <p style="margin:0 0 16px;">里面既有 Go 单文件内嵌资源、纯 Go 无 CGO 编解码与降噪、WebRTC NACK/NetEq/PLC 调优、离线 <code style="font-family:Consolas,monospace;background:#f1f5f4;padding:1px 5px;border-radius:4px;">vendor/</code> 构建这些硬技术，也有回声提醒、令牌掩码、单机与 Party 防互抢这些照顾普通用户的细节。</p>
+
+  <p style="margin:0 0 20px;">如果你家里有吃灰的旧手机、经常遇到电脑音频接口不够用，或者单纯想折腾一个干净纯粹的局域网音频桥，不妨去 GitHub 给它点个 Star，跑起来试试：</p>
+
+  <section style="margin:0 0 22px;padding:20px;text-align:center;background:linear-gradient(135deg,#0f2b22,#103c2e);border-radius:14px;color:#eff8f4;">
+    <div style="font-size:15px;color:#9fdcc2;">GitHub 开源 · MIT License · 欢迎 Star</div>
+    <div style="font-size:19px;font-weight:800;margin-top:8px;color:#6ee7b7;word-break:break-all;">https://github.com/gmsjy/phonebridge</div>
+    <div style="font-size:13px;color:#b8d6ca;margin-top:8px;">点击公众号左下角「阅读原文」可直接跳转</div>
+  </section>
+
+  <p style="margin:0;font-size:13px;color:#8a9690;text-align:center;">如果对你有帮助，欢迎点赞、在看、转发给需要的朋友</p>
+
+</section>
+</div>
+
+<script>
+async function copyArticle() {
+  const el = document.getElementById('article');
+  const tip = document.getElementById('copyTip');
+  const html = '<meta charset="utf-8">' + el.outerHTML;
+  const text = el.innerText;
+  try {
+    if (navigator.clipboard && window.ClipboardItem) {
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/html': new Blob([html], { type: 'text/html' }),
+        'text/plain': new Blob([text], { type: 'text/plain' })
+      })]);
+      tip.textContent = '已复制富文本正文，请直接粘贴到公众号编辑器！';
+      return;
+    }
+  } catch (e) {}
+  selectArticle();
+  const ok = document.execCommand('copy');
+  tip.textContent = ok ? '已复制正文，请直接粘贴！' : '已选中正文，请按 Ctrl+C 复制。';
+}
+function selectArticle() {
+  const range = document.createRange();
+  range.selectNodeContents(document.getElementById('article'));
+  const sel = window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+</script>
+</body>
+</html>
